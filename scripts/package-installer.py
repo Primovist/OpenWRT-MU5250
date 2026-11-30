@@ -259,9 +259,9 @@ def main():
         if p.is_file():
             bin_injections[rel] = p
 
-    for rel, p in bin_injections.items():
-        if not p.is_file():
-            sys.exit(f"Missing required compiled binary: {p}")
+    for rel, p in {**bin_injections, **TOP_BOOT_FILES}.items():
+        if not p.is_file() or p.stat().st_size == 0:
+            sys.exit(f"Missing or empty required packaging input ({rel}): {p}")
 
     new_symlinks = {
         "etc/rc.d/S22u60-wifi": "../init.d/u60-wifi",
