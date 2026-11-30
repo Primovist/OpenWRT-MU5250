@@ -43,6 +43,10 @@ if [ "$BINS_ONLY" = "0" ]; then
     fi
 
     pushd "$OPENWRT_DIR" >/dev/null
+    if [ -n "${DL_DIR:-}" ]; then
+        mkdir -p "$DL_DIR"
+        export DL_DIR="$(cd "$DL_DIR" && pwd)"
+    fi
     ./scripts/feeds update -a
     ./scripts/feeds install -a
 
