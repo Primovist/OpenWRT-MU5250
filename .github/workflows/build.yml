@@ -33,7 +33,7 @@ jobs:
     env:
       JOBS: 4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Free disk space
@@ -51,23 +51,45 @@ jobs:
             aarch64) echo 'ARM64 host: multilib packages not required' ;;
             *) echo 'Unsupported build host architecture' >&2; exit 1 ;;
           esac
+      - name: Preflight
+        run: |
+          bash -n scripts/build-from-source.sh
+          bash -n native-screen/build.sh
+          python3 -m py_compile scripts/package-installer.py
+          for pkg in unshare dropbearconvert libqmi libqrtr-glib zlib libopenssl; do
+            grep -qx "CONFIG_PACKAGE_${pkg}=y" configs/u60-b31-stage5.config
+          done
+      - uses: actions/cache/restore@v5
+        id: downloads
+        with:
+          path: build/cache/dl
+          key: openwrt-dl-v1-${{ runner.arch }}-${{ hashFiles('configs/u60-b31-stage5.config', 'scripts/build-from-source.sh') }}
+          restore-keys: |
+            openwrt-dl-v1-${{ runner.arch }}-
       - name: Build
         run: |
           set -o pipefail
+          mkdir -p build/cache/dl
+          export DL_DIR="$GITHUB_WORKSPACE/build/cache/dl"
           bash scripts/build-from-source.sh 2>&1 | tee build.log
+      - uses: actions/cache/save@v5
+        if: always() && steps.downloads.outputs.cache-hit != 'true' && hashFiles('build/cache/dl/*') != ''
+        with:
+          path: build/cache/dl
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
       - name: Verify artifacts
         run: |
           cd dist
           test -s u60-install.sh
           test -s u60pro-openwrt-25.12.6-universal.tar.gz
           sha256sum -c u60pro-openwrt-25.12.6-universal.tar.gz.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: MU5250-OpenWrt
           path: dist/
           if-no-files-found: error
           compression-level: 0
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: build-log
@@ -80,7 +102,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: MU5250-OpenWrt
           path: dist
