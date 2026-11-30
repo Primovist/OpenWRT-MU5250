@@ -1,6 +1,8 @@
 # ZTE U60 Pro (`MU5250`) OpenWrt 25.12.6 移植源码工程
 
-面向中兴 **U60 Pro (`MU5250`，骁龙 X75 + WCN7851)** 的单用户态无损接管 **OpenWrt `25.12.6`** 完整开源构建工程。本仓库**仅提供源代码与构建脚本，不分发预编译二进制固件**，用户可在 Linux 环境下自行完整编译打包。
+面向中兴 **U60 Pro (`MU5250`，骁龙 X75 + WCN7851)** 的单用户态无损接管 **OpenWrt `25.12.6`** 完整开源构建工程。本仓库提供源代码、构建脚本与自动构建发布流程。用户可在 Linux 环境下自行编译打包。
+
+上游项目：[Jack-bin183/openwrt-Mu5250](https://github.com/Jack-bin183/openwrt-Mu5250)，保留原作者及第三方贡献者版权。
 
 ---
 
@@ -73,8 +75,8 @@ sudo apt install -y build-essential clang flex bison g++ gawk gcc-multilib g++-m
 ### 2. 克隆本仓库并执行一键全量构建
 
 ```bash
-git clone https://github.com/Jack-bin183/openwrt-Mu5250.git
-cd openwrt-Mu5250
+git clone https://github.com/Primovist/OpenWRT-MU5250.git
+cd OpenWRT-MU5250
 
 # 全自动拉取 OpenWrt 25.12 源码、打补丁、编译基础 Rootfs + FreeType + 全部自定义 C 组件并打包
 ./scripts/build-from-source.sh
@@ -91,6 +93,10 @@ cd openwrt-Mu5250
 - `dist/u60-install.sh`：WebSSH 一键安装 / 保留配置升级 / 无损卸载脚本
 
 ---
+
+### 3. GitHub Actions 自动构建
+
+在 Actions 中选择 Build MU5250 OpenWrt，点击 Run workflow 手动启动。也可通过推送 `v*` 标签触发。构建成功后可下载 Artifacts；启用发布时，产物将作为预发行版上传到 Releases。构建尚未经实机验证，安装前请核对校验值及设备兼容性。
 
 ## 五、刷入设备与日常维护说明
 
@@ -129,4 +135,4 @@ cd openwrt-Mu5250
 
 ## 六、开源协议与免责声明
 
-本项目源码基于 **GPL-2.0-or-later** 协议开源，仅供无线通信与嵌入式 Linux 技术学习研究使用。请严格遵守所在地法律法规使用无线电与通信设备，使用者需自行承担编译、修改与运行本项目所产生的一切风险。
+本项目源码基于 **[GPL-2.0-or-later](./LICENSE)** 协议开源，仅供无线通信与嵌入式 Linux 技术学习研究使用。请严格遵守所在地法律法规使用无线电与通信设备，使用者需自行承担编译、修改与运行本项目所产生的一切风险。
