@@ -8,7 +8,8 @@
 #   ./scripts/build-from-source.sh --bins-only     # Rebuild C daemons + Screen UI + Installer only
 #   OPENWRT_DIR=/path/to/openwrt ./scripts/build-from-source.sh
 # ==============================================================================
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "ERROR: ${BASH_SOURCE[0]}:${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="${WORK_DIR:-$REPO_ROOT/build/work}"
@@ -55,10 +56,13 @@ if [ "$BINS_ONLY" = "0" ]; then
 
     cp -f "$REPO_ROOT/configs/u60-b31-stage5.config" .config
     make defconfig
+    for pkg in unshare dropbearconvert libqmi libqrtr-glib zlib libopenssl; do
+        grep -qx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "ERROR: required package $pkg not enabled after defconfig" >&2; exit 1; }
+    done
 
     echo "==> Compiling OpenWrt toolchain, target packages & rootfs (-j$JOBS)..."
     make download -j"$JOBS" || make download -j1 V=s
-    make -j"$JOBS"
+    make -j"$JOBS" V=s
 
     RAW_ROOTFS="$(ls -1t bin/targets/armsr/armv8/*rootfs.tar.gz 2>/dev/null | head -n 1 || true)"
     if [ -z "$RAW_ROOTFS" ]; then
@@ -68,6 +72,9 @@ if [ "$BINS_ONLY" = "0" ]; then
     cp -f "$RAW_ROOTFS" "$OUT_BUILD_DIR/openwrt-25.12.6-stage5-raw-rootfs.tar.gz"
 
     TGT_ROOT="$(ls -d build_dir/target-aarch64_generic_musl*/root-armsr | head -n 1)"
+    for rel in sbin/procd usr/bin/unshare usr/bin/dropbearconvert; do
+        test -f "$TGT_ROOT/$rel" || { echo "ERROR: missing target binary $TGT_ROOT/$rel" >&2; exit 1; }
+    done
     cp -f "$TGT_ROOT/sbin/procd"              "$OUT_BIN_DIR/procd"
     cp -f "$TGT_ROOT/usr/bin/unshare"         "$OUT_BIN_DIR/unshare"
     cp -f "$TGT_ROOT/usr/bin/dropbearconvert" "$OUT_BIN_DIR/dropbearconvert"
