@@ -470,34 +470,197 @@ klog "Starting OpenWrt 25.12.6 procd from $ROOTFS"
 ' >> "$STATE_DIR/procd-console.log" 2>&1 < /dev/null &
 RUNNER_PID=$!
 
-# 5. 90-second Health Watchdog (verifies container procd + br-lan IPv4 + SSH :22 + LuCI :80)
-_expect_lan_ip="$(awk '
-	/^config / { in_lan = 0 }
-	/^config interface '\''lan'\''/ || /^config interface "lan"/ || /^config interface lan$/ { in_lan = 1; next }
-	in_lan && /^[[:space:]]*option ipaddr / {
-		gsub(/^[[:space:]]*option ipaddr[[:space:]]+/, "")
-		gsub(/['\''"]/, "")
-		gsub(/[[:space:]].*$/, "")
-		print
-		exit
-	}
-' "$ROOTFS/etc/config/network" 2>/dev/null || :)"
-[ -n "$_expect_lan_ip" ] || _expect_lan_ip="192.168.0.1"
+# 5. 90-second Health Watchdog (verifies container procd + br-lan IPv4 + configured SSH & Web ports)
+_has_rc_glob() {
+	for _f in $1; do
+		[ -e "$_f" ] && return 0
+	done
+	return 1
+}
+
+_collect_ssh_ports() {
+	_hex=""
+	_dec=""
+	if _has_rc_glob "$ROOTFS/etc/rc.d/S*dropbear*" && [ -f "$ROOTFS/etc/config/dropbear" ]; then
+		_out="$(awk '
+			function flush_sec(    i, p) {
+				if (!in_sec || !sec_en) return
+				if (sec_np == 0) {
+					printf "%04X %d\n", 22, 22
+				} else {
+					for (i = 1; i <= sec_np; i++) {
+						p = sec_ports[i] + 0
+						if (p >= 1 && p <= 65535) printf "%04X %d\n", p, p
+					}
+				}
+			}
+			{
+				line = $0
+				sub(/#.*/, "", line)
+				if (line ~ /^[[:space:]]*config[[:space:]]+/) {
+					flush_sec()
+					in_sec = (line ~ /^[[:space:]]*config[[:space:]]+['\''"]?dropbear['\''"]?([[:space:]]|$)/) ? 1 : 0
+					sec_en = 1
+					sec_np = 0
+					next
+				}
+				if (!in_sec) next
+				if (line ~ /^[[:space:]]*option[[:space:]]+enable[[:space:]]+/) {
+					v = line
+					sub(/^[[:space:]]*option[[:space:]]+enable[[:space:]]+/, "", v)
+					gsub(/['\''" \t\r]/, "", v)
+					v = tolower(v)
+					if (v == "0" || v == "off" || v == "no" || v == "false") sec_en = 0
+					next
+				}
+				if (line ~ /^[[:space:]]*(option|list)[[:space:]]+Port[[:space:]]+/) {
+					v = line
+					sub(/^[[:space:]]*(option|list)[[:space:]]+Port[[:space:]]+/, "", v)
+					gsub(/['\''"\r]/, "", v)
+					n = split(v, arr, /[[:space:]]+/)
+					for (i = 1; i <= n; i++) {
+						tok = arr[i]
+						sub(/^.*:/, "", tok)
+						if (tok ~ /^[0-9]+$/) {
+							sec_np++
+							sec_ports[sec_np] = tok + 0
+						}
+					}
+				}
+			}
+			END { flush_sec() }
+		' "$ROOTFS/etc/config/dropbear" 2>/dev/null || :)"
+		for _h in $(printf '%s\n' "$_out" | awk '{print $1}'); do
+			case " $_hex " in *" $_h "*) ;; *) _hex="${_hex:+$_hex }$_h" ;; esac
+		done
+		for _d in $(printf '%s\n' "$_out" | awk '{print $2}'); do
+			case ",$_dec," in *",$_d,"*) ;; *) _dec="${_dec:+$_dec,}$_d" ;; esac
+		done
+	elif _has_rc_glob "$ROOTFS/etc/rc.d/S*dropbear*"; then
+		_hex="0016"
+		_dec="22"
+	fi
+	if _has_rc_glob "$ROOTFS/etc/rc.d/S*sshd*"; then
+		_sout=""
+		if [ -f "$ROOTFS/etc/ssh/sshd_config" ]; then
+			_sout="$(awk '
+				{
+					line = $0
+					sub(/#.*/, "", line)
+					if (line ~ /^[[:space:]]*Port[[:space:]]+[0-9]+/) {
+						sub(/^[[:space:]]*Port[[:space:]]+/, "", line)
+						gsub(/[[:space:]\r].*$/, "", line)
+						p = line + 0
+						if (p >= 1 && p <= 65535) printf "%04X %d\n", p, p
+					} else if (line ~ /^[[:space:]]*ListenAddress[[:space:]]+/) {
+						sub(/^[[:space:]]*ListenAddress[[:space:]]+/, "", line)
+						gsub(/[[:space:]\r].*$/, "", line)
+						sub(/^.*:/, "", line)
+						if (line ~ /^[0-9]+$/) {
+							p = line + 0
+							if (p >= 1 && p <= 65535) printf "%04X %d\n", p, p
+						}
+					}
+				}
+			' "$ROOTFS/etc/ssh/sshd_config" 2>/dev/null || :)"
+		fi
+		[ -n "$_sout" ] || _sout="0016 22"
+		for _h in $(printf '%s\n' "$_sout" | awk '{print $1}'); do
+			case " $_hex " in *" $_h "*) ;; *) _hex="${_hex:+$_hex }$_h" ;; esac
+		done
+		for _d in $(printf '%s\n' "$_sout" | awk '{print $2}'); do
+			case ",$_dec," in *",$_d,"*) ;; *) _dec="${_dec:+$_dec,}$_d" ;; esac
+		done
+	fi
+	_ssh_ports_hex="$_hex"
+	_ssh_ports_label="${_dec:-disabled}"
+}
+
+_collect_http_ports() {
+	_hex=""
+	_dec=""
+	if _has_rc_glob "$ROOTFS/etc/rc.d/S*uhttpd*"; then
+		_uout=""
+		if [ -f "$ROOTFS/etc/config/uhttpd" ]; then
+			_uout="$(awk '
+				{
+					line = $0
+					sub(/#.*/, "", line)
+					if (line ~ /^[[:space:]]*(option|list)[[:space:]]+listen_https?[[:space:]]+/) {
+						v = line
+						sub(/^[[:space:]]*(option|list)[[:space:]]+listen_https?[[:space:]]+/, "", v)
+						gsub(/['\''"\r]/, "", v)
+						n = split(v, arr, /[[:space:]]+/)
+						for (i = 1; i <= n; i++) {
+							tok = arr[i]
+							sub(/^.*:/, "", tok)
+							if (tok ~ /^[0-9]+$/) {
+								p = tok + 0
+								if (p >= 1 && p <= 65535) printf "%04X %d\n", p, p
+							}
+						}
+					}
+				}
+			' "$ROOTFS/etc/config/uhttpd" 2>/dev/null || :)"
+		fi
+		[ -n "$_uout" ] || _uout="$(printf '0050 80\n01BB 443\n')"
+		for _h in $(printf '%s\n' "$_uout" | awk '{print $1}'); do
+			case " $_hex " in *" $_h "*) ;; *) _hex="${_hex:+$_hex }$_h" ;; esac
+		done
+		for _d in $(printf '%s\n' "$_uout" | awk '{print $2}'); do
+			case ",$_dec," in *",$_d,"*) ;; *) _dec="${_dec:+$_dec,}$_d" ;; esac
+		done
+	fi
+	if _has_rc_glob "$ROOTFS/etc/rc.d/S*nginx*" && [ -z "$_hex" ]; then
+		_hex="0050 01BB"
+		_dec="80,443"
+	fi
+	_http_ports_hex="$_hex"
+	_http_ports_label="${_dec:-disabled}"
+}
+
+_tcp_listen_any() {
+	[ -n "$1" ] || return 0
+	awk -v ports=" $1 " '
+		$4 == "0A" {
+			p = toupper($2)
+			sub(/^.*:/, "", p)
+			if (index(ports, " " p " ") > 0) { found = 1; exit 0 }
+		}
+		END { exit(found ? 0 : 1) }
+	' /proc/net/tcp /proc/net/tcp6 2>/dev/null
+}
+
 healthy=0
 for _sec in $(seq 1 45); do
 	sleep 2
 	if ! kill -0 "$RUNNER_PID" 2>/dev/null; then
 		fallback_to_stock "custom_procd_exited_early"
 	fi
+	_expect_lan_ip="$(awk '
+		/^config / { in_lan = 0 }
+		/^config interface '\''lan'\''/ || /^config interface "lan"/ || /^config interface lan$/ { in_lan = 1; next }
+		in_lan && /^[[:space:]]*option ipaddr / {
+			gsub(/^[[:space:]]*option ipaddr[[:space:]]+/, "")
+			gsub(/['\''"]/, "")
+			gsub(/[[:space:]].*$/, "")
+			print
+			exit
+		}
+	' "$ROOTFS/etc/config/network" 2>/dev/null || :)"
+	[ -n "$_expect_lan_ip" ] || _expect_lan_ip="192.168.0.1"
+	_collect_ssh_ports
+	_collect_http_ports
+
 	has_lan=0
 	if ip -4 -o addr show dev br-lan scope global 2>/dev/null | grep -qF "inet ${_expect_lan_ip}/" || \
 	   ip -4 -o addr show dev br-lan scope global 2>/dev/null | grep -q 'inet [0-9]'; then
 		has_lan=1
 	fi
 	has_ssh=0
-	awk '$4 == "0A" && $2 ~ /:0016$/ { found=1 } END { exit !found }' /proc/net/tcp /proc/net/tcp6 2>/dev/null && has_ssh=1
+	_tcp_listen_any "$_ssh_ports_hex" && has_ssh=1
 	has_http=0
-	awk '$4 == "0A" && $2 ~ /:0050$/ { found=1 } END { exit !found }' /proc/net/tcp /proc/net/tcp6 2>/dev/null && has_http=1
+	_tcp_listen_any "$_http_ports_hex" && has_http=1
 
 	if [ "$has_lan" = "1" ] && [ "$has_ssh" = "1" ] && [ "$has_http" = "1" ]; then
 		healthy=1
@@ -539,5 +702,5 @@ echo "0" > "$STATE_DIR/boot_fail_count"
 echo "HEALTHY $(date -Iseconds 2>/dev/null || date)" > "$STATE_DIR/last_boot_status"
 echo "none" > "$STATE_DIR/last_fallback_reason"
 sync
-klog "U60_CUSTOM_OPENWRT_BOOT_HEALTHY (br-lan 192.168.0.1 + SSH :22 + LuCI :80 UP)"
+klog "U60_CUSTOM_OPENWRT_BOOT_HEALTHY (br-lan ${_expect_lan_ip} + SSH :${_ssh_ports_label} + LuCI :${_http_ports_label} UP)"
 exit 0
