@@ -22,12 +22,27 @@ mkdir -p "$STATE_DIR" 2>/dev/null || {
 }
 
 start_stock_ssr_guard() {
-	# When booting Stock B31 with 5G-first acquisition order, 5G SA can attach (~31s) before Stock's
-	# S80qti_adpld.init (~43s) initializes DPM, causing one early MPSS SSR that leaves zte_topsw_nwinfo's
-	# QMI handle stale. Start qti_adpld early once MPSS boots, and auto-refresh zte_topsw_nwinfo on any SSR.
+	# When booting Stock B31 (including emergency fallback where u60-bootctl stock wasn't run beforehand):
+	# 1. Restore factory WCNSS_qcom_cfg.ini (gIPAConfig=0x46d) and Thin_UI=1 (set-voice-nv 0) as soon as MPSS
+	#    reaches 'running' so Stock's ipacm/qcrilNrd NEVER freezes or asserts!
+	# 2. Start qti_adpld early once MPSS boots, and auto-refresh zte_topsw_nwinfo on any SSR.
+	if [ -s "$STATE_DIR/WCNSS_qcom_cfg.ini.stock" ] && [ -f /etc/misc/wifi/WCNSS_qcom_cfg.ini ]; then
+		if grep -q '^gIPAConfig=0$' /etc/misc/wifi/WCNSS_qcom_cfg.ini 2>/dev/null; then
+			cp -f "$STATE_DIR/WCNSS_qcom_cfg.ini.stock" /etc/misc/wifi/WCNSS_qcom_cfg.ini 2>/dev/null || :
+			chmod 0644 /etc/misc/wifi/WCNSS_qcom_cfg.ini 2>/dev/null || :
+		fi
+	fi
 	(
 		for _i in $(seq 1 30); do
 			if [ "$(cat /sys/class/remoteproc/remoteproc0/state 2>/dev/null || :)" = "running" ]; then
+				for _qd in "$CUSTOM_BASE/current/usr/libexec/u60-qmi-diag" /usr/libexec/u60-qmi-diag; do
+					if [ -x "$_qd" ] && [ -x /lib/ld-musl-aarch64.so.1 ]; then
+						/lib/ld-musl-aarch64.so.1 --library-path /usr/lib:/lib "$_qd" unlock-nr >/dev/null 2>&1 || :
+						/lib/ld-musl-aarch64.so.1 --library-path /usr/lib:/lib "$_qd" unlock-lte >/dev/null 2>&1 || :
+						/lib/ld-musl-aarch64.so.1 --library-path /usr/lib:/lib "$_qd" set-voice-nv 0 >/dev/null 2>&1 || :
+						break
+					fi
+				done
 				[ -x /etc/init.d/qti_adpld.init ] && /etc/init.d/qti_adpld.init start >/dev/null 2>&1 || :
 				break
 			fi
@@ -142,15 +157,55 @@ fi
 mode="$(cat "$STATE_DIR/boot_mode" 2>/dev/null || echo stock)"
 
 start_bootsplash() {
-	echo "0|初始化基带" > /tmp/.u60-boot-stage 2>/dev/null || :
+	_bs_arg="${1:-}"
+	if [ "$_bs_arg" != "--charger" ]; then
+		echo "0|初始化基带" > /tmp/.u60-boot-stage 2>/dev/null || :
+	fi
 	for _bs in "$CUSTOM_BASE/bin/u60-bootsplash" "$CUSTOM_BASE/current/usr/sbin/u60-bootsplash"; do
 		if [ -x "$_bs" ]; then
-			"$_bs" >/dev/null 2>&1 </dev/null &
+			if [ -n "$_bs_arg" ]; then
+				"$_bs" "$_bs_arg" >/dev/null 2>&1 </dev/null &
+			else
+				"$_bs" >/dev/null 2>&1 </dev/null &
+			fi
 			echo "$!" > /tmp/.u60-bootsplash.pid 2>/dev/null || :
 			break
 		fi
 	done
 }
+
+# 4. Native Off-Mode Battery Charging (Qualcomm PMIC CBLPWR / Poweroff-with-USB):
+#    On SDX75 + PMK8550, plugging in USB while powered off (or powering off while USB VBUS is attached)
+#    wakes the kernel with zte-power event_power_on_event=2 / boot=0x2.
+#    NEVER boot Stock ZTE OS here (which takes ~22s and conflicts with OpenWrt Thin_UI=0 VoNR NV)!
+#    Instead, keep DECISION=custom (skipping all 75 Stock ZTE daemons, Wi-Fi, and OpenWrt procd),
+#    preserve `boot_mode` & `boot_fail_count` untouched on disk, and immediately launch our native
+#    40 FPS electric-blue charging battery animator (`u60-bootsplash --charger`) right at S03 (~4.0s)!
+_pon_ev="$(tr -d ' \t\r\n' < /sys/class/power/zte_power/event_power_on_event 2>/dev/null || :)"
+_pon_boot="$(tr -d ' \t\r\n' < /sys/class/power/zte_power/boot 2>/dev/null || :)"
+_had_poff_once=0
+if [ -f "$STATE_DIR/poweroff_charger_once" ]; then
+	rm -f "$STATE_DIR/poweroff_charger_once" 2>/dev/null || :
+	sync
+	_had_poff_once=1
+fi
+
+_is_offmode_charger=0
+if [ "$_pon_ev" = "2" ] || [ "$_pon_boot" = "0x2" ] || [ "$_pon_boot" = "2" ]; then
+	_is_offmode_charger=1
+elif [ "$_had_poff_once" = "1" ] && [ "$_pon_ev" != "1" ]; then
+	_is_offmode_charger=1
+fi
+
+if [ "$_is_offmode_charger" = "1" ] && { [ "$mode" = "persistent" ] || [ "$mode" = "once" ]; }; then
+	echo "custom" > "$DECISION_FILE"
+	echo "$mode" > /tmp/.u60-offmode-charger
+	echo "OFF_MODE_CHARGER" > "$STATE_DIR/last_boot_status"
+	sync
+	start_bootsplash "--charger"
+	echo "[u60-boot] Off-mode USB charging (pon_ev=${_pon_ev:-?}, boot=${_pon_boot:-?}, poff_once=${_had_poff_once}) -> launched native blue charger UI (preserving boot_mode=$mode)" > /dev/kmsg 2>/dev/null || :
+	exit 0
+fi
 
 case "$mode" in
 	once)

@@ -12,7 +12,7 @@ case "$INTERFACE" in
 					case "$devpath" in *xhci*) exit 0 ;; esac
 					;;
 			esac
-			if [ -d "/sys/class/net/$INTERFACE" ]; then
+			if [ -d "/sys/class/net/$INTERFACE" ] || [ -L "/sys/class/net/$INTERFACE" ]; then
 				USB_DEV_PFX=""
 				[ -f /tmp/.u60-usb-ids ] && . /tmp/.u60-usb-ids 2>/dev/null || :
 				bmac="$(tr 'A-F' 'a-f' < /sys/class/net/br-lan/address 2>/dev/null || echo "02:52:50:00:01:fe")"
@@ -30,7 +30,7 @@ case "$INTERFACE" in
 					rndis0)    tmac="${USB_DEV_PFX}:fd" ;;
 					ncm0|usb1) tmac="${USB_DEV_PFX}:fc" ;;
 					*)
-						if [ -d /sys/class/net/ecm0 ]; then
+						if [ -d /sys/class/net/ecm0 ] || [ -L /sys/class/net/ecm0 ]; then
 							tmac="${USB_DEV_PFX}:fb"
 						else
 							tmac="${USB_DEV_PFX}:fe"
@@ -38,11 +38,16 @@ case "$INTERFACE" in
 						;;
 				esac
 				cmac="$(tr 'A-F' 'a-f' < "/sys/class/net/$INTERFACE/address" 2>/dev/null || :)"
-				if [ ! -L "/sys/class/net/$INTERFACE/master" ] && { [ -z "$cmac" ] || [ "$cmac" = "$bmac" ] || [ "$cmac" = "00:00:00:00:00:00" ]; }; then
+				if [ -z "$cmac" ]; then
+					cmac="$(ip link show dev "$INTERFACE" 2>/dev/null | awk '/link\/ether/{print tolower($2); exit}')"
+				fi
+				has_master=0
+				{ [ -L "/sys/class/net/$INTERFACE/master" ] || [ -L "/sys/class/net/br-lan/brif/$INTERFACE" ]; } && has_master=1
+				if [ "$has_master" = "0" ] && { [ -z "$cmac" ] || [ "$cmac" = "$bmac" ] || [ "$cmac" = "00:00:00:00:00:00" ]; }; then
 					ip link set dev "$INTERFACE" down 2>/dev/null || :
 					ip link set dev "$INTERFACE" address "$tmac" 2>/dev/null || :
 				fi
-				if [ -d /sys/class/net/br-lan ] && [ ! -L "/sys/class/net/$INTERFACE/master" ]; then
+				if [ -d /sys/class/net/br-lan ] && [ "$has_master" = "0" ]; then
 					ip link set dev "$INTERFACE" master br-lan 2>/dev/null || :
 				fi
 				ip link set dev "$INTERFACE" txqueuelen 2000 2>/dev/null || :

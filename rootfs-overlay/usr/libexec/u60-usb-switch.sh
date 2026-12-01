@@ -8,6 +8,13 @@ LOG_FILE="/tmp/usb.log"
 G1="/sys/kernel/config/usb_gadget/g1"
 SYMLINK_F1="$G1/configs/c.1/f1"
 
+# During quiet off-mode USB battery charging, keep USB Gadget UDC unbound so connected hosts
+# only supply clean VBUS power without enumerating an unconfigured NIC or 0x0016 diag port.
+if [ -f /tmp/.u60-offmode-charger ] || [ -f /proc/1/root/tmp/.u60-offmode-charger ]; then
+	echo "" > "$G1/UDC" 2>/dev/null || :
+	exit 0
+fi
+
 USB_DEV_PFX=""
 USB_HOST_PFX=""
 USB_SERIAL=""
@@ -44,7 +51,7 @@ enslave_usb_netdevs() {
 	[ -d /sys/class/net/br-lan ] || return 0
 	ip link set dev br-lan up 2>/dev/null || :
 	for uif in usb0 usb1 ecm0 rndis0 ncm0; do
-		[ -d "/sys/class/net/$uif" ] || continue
+		[ -d "/sys/class/net/$uif" ] || [ -L "/sys/class/net/$uif" ] || continue
 		case "$uif" in
 			usb0|usb1)
 				devp="$(readlink "/sys/class/net/$uif" 2>/dev/null || :)"
@@ -78,15 +85,43 @@ run_msconfig() {
 	[ -n "$iso" ] && echo "$iso" > "$G1/functions/mass_storage.0/lun.0/file" 2>/dev/null || :
 }
 
+is_openwrt_active() {
+	[ -f /tmp/u60-allow-diag-usb ] && return 1
+	[ -f /proc/1/root/tmp/u60-allow-diag-usb ] && return 1
+	[ "${container:-}" = "u60" ] && return 0
+	[ "$(cat /tmp/.u60-boot-decision 2>/dev/null || :)" = "custom" ] && return 0
+	[ "$(cat /proc/1/root/tmp/.u60-boot-decision 2>/dev/null || :)" = "custom" ] && return 0
+	[ -f /tmp/.u60-custom-procd.pid ] && return 0
+	[ -d /sys/class/net/br-lan ] && [ -f /etc/openwrt_release ] && grep -q "25\.12" /etc/openwrt_release 2>/dev/null && return 0
+	return 1
+}
+
+preferred_lan_comp() {
+	if [ -f /data/openwrt-custom/state/usb_force_rndis ]; then
+		echo "0x19d2 0x1403 rndis,mass_storage"
+	elif [ -f /data/openwrt-custom/state/usb_force_ecm ] || [ ! -d "$G1/functions/ncm.0" ]; then
+		echo "0x19d2 0x1405 ecm,mass_storage"
+	else
+		echo "0x19d2 0x1405 ncm,mass_storage"
+	fi
+}
+
 if [ "${1:-}" = "START_PERIPHERAL" ]; then
 	if [ -L "$SYMLINK_F1" ]; then
 		f1_tgt="$(readlink "$SYMLINK_F1" 2>/dev/null || :)"
-		case "$f1_tgt" in
-			*gsi.ecm*|*gsi.rndis*)
-				# Upgrade legacy GSI composition to high-speed CDC-NCM u_ether path
-				set -- "0x19d2" "0x1405" "ncm,mass_storage" "$USB_SERIAL"
-				;;
-			*ncm*|*rndis*)
+		if is_openwrt_active; then
+			_need_recomp=0
+			if [ -f /data/openwrt-custom/state/usb_force_rndis ]; then
+				case "$f1_tgt" in *rndis.rndis*) ;; *) _need_recomp=1 ;; esac
+			elif [ -f /data/openwrt-custom/state/usb_force_ecm ] || [ ! -d "$G1/functions/ncm.0" ]; then
+				case "$f1_tgt" in *ecm.ecm*) ;; *) _need_recomp=1 ;; esac
+			else
+				case "$f1_tgt" in *ncm*) ;; *) _need_recomp=1 ;; esac
+			fi
+			if [ "$_need_recomp" = "1" ]; then
+				# shellcheck disable=SC2046
+				set -- $(preferred_lan_comp) "$USB_SERIAL"
+			else
 				udcname="$(ls -1 /sys/class/udc 2>/dev/null | head -n 1)"
 				udc_setting="$(cat "$G1/UDC" 2>/dev/null || :)"
 				if [ -z "$udc_setting" ] && [ -n "$udcname" ]; then
@@ -94,34 +129,19 @@ if [ "${1:-}" = "START_PERIPHERAL" ]; then
 				fi
 				enslave_usb_netdevs
 				exit 0
-				;;
-			*ecm.ecm*)
-				if [ ! -f /data/openwrt-custom/state/usb_force_ecm ] && [ -d "$G1/functions/ncm.0" ]; then
-					set -- "0x19d2" "0x1405" "ncm,mass_storage" "$USB_SERIAL"
-				else
-					udcname="$(ls -1 /sys/class/udc 2>/dev/null | head -n 1)"
-					udc_setting="$(cat "$G1/UDC" 2>/dev/null || :)"
-					if [ -z "$udc_setting" ] && [ -n "$udcname" ]; then
-						echo "$udcname" > "$G1/UDC" 2>/dev/null || :
-					fi
-					enslave_usb_netdevs
-					exit 0
-				fi
-				;;
-			*)
-				if [ -d /sys/class/net/br-lan ] && [ ! -f /tmp/u60-allow-diag-usb ]; then
-					set -- "0x19d2" "0x1405" "ncm,mass_storage" "$USB_SERIAL"
-				else
-					udcname="$(ls -1 /sys/class/udc 2>/dev/null | head -n 1)"
-					udc_setting="$(cat "$G1/UDC" 2>/dev/null || :)"
-					if [ -z "$udc_setting" ] && [ -n "$udcname" ]; then
-						echo "$udcname" > "$G1/UDC" 2>/dev/null || :
-					fi
-					enslave_usb_netdevs
-					exit 0
-				fi
-				;;
-		esac
+			fi
+		else
+			udcname="$(ls -1 /sys/class/udc 2>/dev/null | head -n 1)"
+			udc_setting="$(cat "$G1/UDC" 2>/dev/null || :)"
+			if [ -z "$udc_setting" ] && [ -n "$udcname" ]; then
+				echo "$udcname" > "$G1/UDC" 2>/dev/null || :
+			fi
+			enslave_usb_netdevs
+			exit 0
+		fi
+	elif is_openwrt_active; then
+		# shellcheck disable=SC2046
+		set -- $(preferred_lan_comp) "$USB_SERIAL"
 	else
 		exit 0
 	fi
@@ -132,21 +152,44 @@ pid="${2:-0x1405}"
 fuctions="${3:-ncm,mass_storage}"
 serial_num="${4:-$USB_SERIAL}"
 
-# Block Stock SSR/dump daemons from silently switching g1 to diag-only (0x0016) without a USB NIC while OpenWrt is active
-if [ -d /sys/class/net/br-lan ] && [ ! -f /tmp/u60-allow-diag-usb ]; then
-	case "$fuctions" in
-		*ncm*|*ecm*|*rndis*) ;;
-		*)
-			echo "$(date '+%Y-%m-%d %H:%M:%S') [u60-usb-switch] blocked non-LAN USB switch ($vid:$pid $fuctions); keeping ncm,mass_storage" >> "$LOG_FILE" 2>/dev/null || :
-			vid="0x19d2"
-			pid="0x1405"
-			fuctions="ncm,mass_storage"
-			;;
-	esac
+# Block Stock early-boot / MPSS pil_ready_nb / SSR daemons from switching g1 to diag-only (0x0016),
+# CD-ROM-only (0x1225), or RNDIS-only (0x1404, unsupported on macOS/iOS) whenever OpenWrt is active
+if is_openwrt_active; then
+	if [ -f /data/openwrt-custom/state/usb_force_rndis ]; then
+		case "$fuctions" in
+			*rndis*) ;;
+			*)
+				vid="0x19d2"; pid="0x1403"; fuctions="rndis,mass_storage"
+				;;
+		esac
+	elif [ -f /data/openwrt-custom/state/usb_force_ecm ] || [ ! -d "$G1/functions/ncm.0" ]; then
+		case "$fuctions" in
+			*ecm*) ;;
+			*)
+				echo "$(date '+%Y-%m-%d %H:%M:%S') [u60-usb-switch] normalized ($vid:$pid $fuctions) -> ecm,mass_storage" >> "$LOG_FILE" 2>/dev/null || :
+				vid="0x19d2"; pid="0x1405"; fuctions="ecm,mass_storage"
+				;;
+		esac
+	else
+		case "$fuctions" in
+			*ncm*|*ecm*)
+				vid="0x19d2"; pid="0x1405"; fuctions="ncm,mass_storage"
+				;;
+			*)
+				echo "$(date '+%Y-%m-%d %H:%M:%S') [u60-usb-switch] blocked non-NCM USB switch ($vid:$pid $fuctions); keeping ncm,mass_storage" >> "$LOG_FILE" 2>/dev/null || :
+				vid="0x19d2"; pid="0x1405"; fuctions="ncm,mass_storage"
+				;;
+		esac
+	fi
 fi
 
 in_progress="$(cat /tmp/usb_bind_in_progress 2>/dev/null || :)"
-[ "$in_progress" = "start" ] && exit 0
+if [ -n "$in_progress" ] && [ "$in_progress" != "$$" ]; then
+	case "$in_progress" in
+		*[!0-9]*) rm -f /tmp/usb_bind_in_progress 2>/dev/null || : ;;
+		*) kill -0 "$in_progress" 2>/dev/null && exit 0 || rm -f /tmp/usb_bind_in_progress 2>/dev/null || : ;;
+	esac
+fi
 
 udc_setting="$(cat "$G1/UDC" 2>/dev/null || :)"
 usb_role="$(cat /sys/bus/platform/devices/a600000.ssusb/mode 2>/dev/null || :)"
@@ -159,7 +202,7 @@ if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)" -gt 65
 	tail -c 32768 "$LOG_FILE" > "${LOG_FILE}.tmp" 2>/dev/null && mv "${LOG_FILE}.tmp" "$LOG_FILE" 2>/dev/null || :
 fi
 
-echo start > /tmp/usb_bind_in_progress
+echo "$$" > /tmp/usb_bind_in_progress
 trap 'rm -f /tmp/usb_bind_in_progress' EXIT INT TERM
 cd "$G1" || exit 1
 

@@ -354,7 +354,7 @@ if [ -n "${IPV6_ADDR:-}" ]; then
 			esac
 		done
 		for _bp in usb0 usb1 ecm0 rndis0 ncm0 wlan2; do
-			[ -d "/sys/class/net/$_bp" ] || continue
+			[ -d "/sys/class/net/$_bp" ] || [ -L "/sys/class/net/$_bp" ] || continue
 			case "$_bp" in
 				usb0|usb1)
 					case "$(readlink "/sys/class/net/$_bp" 2>/dev/null || :)" in *xhci*) continue ;; esac

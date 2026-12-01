@@ -10,6 +10,7 @@ if [ "${1:-}" = "-d" ]; then
 	exit 0
 fi
 
+rm -f /data/openwrt-custom/state/poweroff_charger_once 2>/dev/null || :
 sync
 /etc/init.d/u60-5g stop >/dev/null 2>&1 || :
 sync

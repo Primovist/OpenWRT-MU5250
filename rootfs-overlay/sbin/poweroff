@@ -1,6 +1,7 @@
 #!/bin/sh
 # Safe hardware poweroff wrapper for OpenWrt 25.12.6 subreaper userspace on ZTE U60 Pro (B31).
-# Supports `poweroff -d <sec>`, stops WDS 5G session cleanly, syncs ext4, and triggers kernel poweroff.
+# Supports `poweroff -d <sec>`, stops WDS 5G session cleanly, saves battery %, flushes ZTE fuel-gauge
+# state, records off-mode charging intent when VBUS is attached, and triggers ZTE PMIC poweroff.
 
 if [ "${1:-}" = "-d" ]; then
 	shift
@@ -10,7 +11,52 @@ if [ "${1:-}" = "-d" ]; then
 	exit 0
 fi
 
-sync
+mkdir -p /data/openwrt-custom/state 2>/dev/null || :
+_cap="$(tr -d ' \t\r\n' < /sys/class/power_supply/battery/capacity 2>/dev/null || :)"
+case "$_cap" in
+	''|*[!0-9]*) ;;
+	*)
+		if [ "$_cap" -ge 1 ] && [ "$_cap" -le 100 ] 2>/dev/null; then
+			echo "$_cap" > /data/openwrt-custom/state/last_battery_pct 2>/dev/null || :
+		fi
+		;;
+esac
+
+echo 0 > /sys/class/leds/led:lcd/brightness 2>/dev/null || :
 /etc/init.d/u60-5g stop >/dev/null 2>&1 || :
+
+# Match Stock zte_bsp_do_action_before_shutdown_sync so battery fuel-gauge & off-mode charging work cleanly
+echo 1 > /sys/class/power/zte_power/battery_zte/scene_record 2>/dev/null || :
+echo 1 > /sys/class/power/zte_power/battery_zte/lcm_record 2>/dev/null || :
+echo 0 > /sys/class/power/zte_power/charger_zte/ctrl_suspend 2>/dev/null || :
+echo 0 > /sys/class/power_supply/battery/charge_control_limit 2>/dev/null || :
+
+# Detect whether external USB/charger VBUS is attached at shutdown time:
+# On Qualcomm SDX75 + PMK8550, hardware VBUS PON immediately wakes the SoC into off-mode charging;
+# recording a one-shot sentinel ensures decide-boot.sh launches native blue off-mode charging UI.
+_vbus_on=0
+for _f in /sys/class/power/zte_power/event_charger_connected \
+          /sys/class/power/zte_power/charger_zte/present_mbb \
+          /sys/class/power_supply/usb/online; do
+	if [ "$(tr -d ' \t\r\n' < "$_f" 2>/dev/null || echo 0)" = "1" ]; then
+		_vbus_on=1
+		break
+	fi
+done
+_vnow="$(tr -d ' \t\r\n' < /sys/class/power_supply/usb/voltage_now 2>/dev/null || echo 0)"
+case "$_vnow" in ''|*[!0-9-]*) _vnow=0 ;; esac
+[ "$_vnow" -ge 4000000 ] 2>/dev/null && _vbus_on=1
+[ -e /sys/class/typec/port0/port0-partner ] && _vbus_on=1
+
+if [ "$_vbus_on" = "1" ]; then
+	echo "1" > /data/openwrt-custom/state/poweroff_charger_once 2>/dev/null || :
+else
+	rm -f /data/openwrt-custom/state/poweroff_charger_once 2>/dev/null || :
+fi
+
 sync
+if [ -e /proc/zte_poweroff ]; then
+	printf '1' > /proc/zte_poweroff 2>/dev/null || echo 1 > /proc/zte_poweroff 2>/dev/null || :
+	sleep 3
+fi
 exec /bin/busybox poweroff -f "$@"

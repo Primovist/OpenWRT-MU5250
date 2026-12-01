@@ -983,6 +983,7 @@ function get_live_status() {
 
 	// Detect active Wired USB/LAN clients (Mac / Windows / iPhone / Android on ecm0, rndis0, usb0, ncm0)
 	let udc_spd = trim(fs.readfile('/sys/class/udc/a600000.dwc3/current_speed') || '');
+	let udc_st  = trim(fs.readfile('/sys/class/udc/a600000.dwc3/state') || '');
 	let usb_mbps = 480;
 	if (index(udc_spd, 'super-speed-plus') >= 0) usb_mbps = 10000;
 	else if (index(udc_spd, 'super-speed') >= 0) usb_mbps = 5000;
@@ -991,10 +992,30 @@ function get_live_status() {
 
 	let usb_ports = {};
 	let any_usb_carrier = false;
+	const USB_PEER_CACHE = '/tmp/u60-usb-peer.json';
 	for (let uif in ['ecm0', 'rndis0', 'usb0', 'usb1', 'ncm0']) {
-		if (trim(fs.readfile(`/sys/class/net/${uif}/carrier`) || '0') == '1') {
+		let lnk = fs.readlink(`/sys/class/net/${uif}`);
+		if (!lnk) continue;
+		if ((uif == 'usb0' || uif == 'usb1') && index(lnk, 'xhci') >= 0) continue;
+
+		let c_raw = fs.readfile(`/sys/class/net/${uif}/carrier`);
+		let carrier_up = false;
+		let pstr = '';
+		if (c_raw != null) {
+			carrier_up = (trim(c_raw) == '1');
+			if (carrier_up) pstr = trim(fs.readfile(`/sys/class/net/${uif}/brport/port_no`) || '');
+		} else if (udc_st == '' || udc_st == 'configured') {
+			// After dwc3 UDC unbind/rebind on Linux 5.15, u_ether reuses usb0 while gadget/net/usb0
+			// sysfs kobject becomes a dangling symlink; query live RTNETLINK flags & port_no directly.
+			let dtxt = sh(`ip -d link show dev ${uif}`);
+			if (match(dtxt, /<[^>]*\bLOWER_UP\b/) && !match(dtxt, /<[^>]*\bNO-CARRIER\b/)) {
+				carrier_up = true;
+				let pm = match(dtxt, /\bport_no\s+(0x[0-9a-fA-F]+|\d+)/);
+				if (pm) pstr = pm[1];
+			}
+		}
+		if (carrier_up) {
 			any_usb_carrier = true;
-			let pstr = trim(fs.readfile(`/sys/class/net/${uif}/brport/port_no`) || '');
 			let pno = (substr(pstr, 0, 2) == '0x') ? hex(substr(pstr, 2)) : int(pstr);
 			if (pno > 0) usb_ports['' + pno] = uif;
 		}
@@ -1020,6 +1041,27 @@ function get_live_status() {
 		}
 
 		let seen_wired = {};
+		let last_wired_peer = null;
+		let add_wired = function(mac, iface, ip_hint) {
+			if (!mac || wifi_macs[mac] || seen_wired[mac]) return;
+			seen_wired[mac] = true;
+			let ls = leases[mac] || {};
+			let item = {
+				mac,
+				iface,
+				band: '有线',
+				wired: true,
+				ip: ip_hint || ls.ip || '',
+				hostname: ls.hostname || 'USB 有线设备',
+				signal_dbm: 0,
+				tx_mbps: usb_mbps,
+				rx_mbps: usb_mbps,
+				rate_mbps: usb_mbps
+			};
+			last_wired_peer = item;
+			push(clients, item);
+		};
+
 		let neigh = sh('ip -4 neigh show dev br-lan');
 		for (let nl in split(neigh, '\n')) {
 			let nm = match(nl, /^([0-9.]+)\s+lladdr\s+([0-9a-fA-F:]{17})\s+(\S+)/);
@@ -1028,42 +1070,60 @@ function get_live_status() {
 			if (nst == 'FAILED' || wifi_macs[mac] || seen_wired[mac]) continue;
 			let fdb = usb_fdb[mac];
 			if (!fdb) continue;
-			if (nst == 'STALE' && fdb.age_cs > 18000 && !leases[mac]) continue;
-			seen_wired[mac] = true;
-			let ls = leases[mac] || {};
-			push(clients, {
-				mac,
-				iface: fdb.iface,
-				band: '有线',
-				wired: true,
-				ip: ip || ls.ip || '',
-				hostname: ls.hostname || 'USB 有线设备',
-				signal_dbm: 0,
-				tx_mbps: usb_mbps,
-				rx_mbps: usb_mbps,
-				rate_mbps: usb_mbps
-			});
+			if (nst == 'STALE' && fdb.age_cs > 30000 && !leases[mac]) continue;
+			add_wired(mac, fdb.iface, ip);
 		}
 		for (let mac in keys(usb_fdb)) {
 			if (seen_wired[mac] || wifi_macs[mac]) continue;
 			let fdb = usb_fdb[mac];
 			let ls = leases[mac];
-			if (ls && fdb.age_cs <= 12000) {
-				seen_wired[mac] = true;
-				push(clients, {
-					mac,
-					iface: fdb.iface,
-					band: '有线',
-					wired: true,
-					ip: ls.ip || '',
-					hostname: ls.hostname || 'USB 有线设备',
-					signal_dbm: 0,
-					tx_mbps: usb_mbps,
-					rx_mbps: usb_mbps,
-					rate_mbps: usb_mbps
-				});
+			if (ls) add_wired(mac, fdb.iface, ls.ip || '');
+		}
+		if (length(keys(seen_wired)) == 0 && length(keys(usb_fdb)) > 0) {
+			let neigh6 = sh('ip -6 neigh show dev br-lan');
+			for (let nl in split(neigh6, '\n')) {
+				let nm = match(nl, /^(\S+)\s+lladdr\s+([0-9a-fA-F:]{17})\s+(\S+)/);
+				if (!nm) continue;
+				let mac = lc(nm[2]), nst = nm[3];
+				if (nst == 'FAILED' || wifi_macs[mac] || seen_wired[mac]) continue;
+				let fdb = usb_fdb[mac];
+				if (!fdb) continue;
+				let ls = leases[mac] || {};
+				add_wired(mac, fdb.iface, ls.ip || '');
 			}
 		}
+
+		if (last_wired_peer) {
+			fs.writefile(USB_PEER_CACHE, sprintf('%J\n', {
+				mac: last_wired_peer.mac,
+				iface: last_wired_peer.iface,
+				ip: last_wired_peer.ip,
+				hostname: last_wired_peer.hostname
+			}));
+		} else {
+			// Keep active point-to-point USB host visible even if silent > 5m (FDB aged out) while LOWER_UP holds
+			let cached_raw = fs.readfile(USB_PEER_CACHE);
+			if (cached_raw) {
+				let cp = json(cached_raw);
+				if (cp && cp.mac && !wifi_macs[cp.mac]) {
+					let ls = leases[cp.mac] || {};
+					push(clients, {
+						mac: cp.mac,
+						iface: cp.iface || 'usb0',
+						band: '有线',
+						wired: true,
+						ip: ls.ip || cp.ip || '',
+						hostname: ls.hostname || cp.hostname || 'USB 有线设备',
+						signal_dbm: 0,
+						tx_mbps: usb_mbps,
+						rx_mbps: usb_mbps,
+						rate_mbps: usb_mbps
+					});
+				}
+			}
+		}
+	} else {
+		fs.unlink(USB_PEER_CACHE);
 	}
 
 	let phy = get_phy();
@@ -1163,8 +1223,9 @@ function apply_wifi() {
 
 	// Apply explicit TX power limits and bridge enslavement for USB multi-OS + AP interfaces
 	for (let uif in ['ecm0', 'rndis0', 'usb0', 'usb1', 'ncm0']) {
-		if (fs.access(`/sys/class/net/${uif}`)) {
-			if ((uif == 'usb0' || uif == 'usb1') && index(sh(`readlink /sys/class/net/${uif}`), 'xhci') >= 0)
+		let ulnk = fs.readlink(`/sys/class/net/${uif}`);
+		if (ulnk) {
+			if ((uif == 'usb0' || uif == 'usb1') && index(ulnk, 'xhci') >= 0)
 				continue;
 			sh_rc(`ip link set dev ${uif} master br-lan; ip link set dev ${uif} up`);
 		}

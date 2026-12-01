@@ -220,7 +220,7 @@ tune_runtime() {
 		[ -d "/sys/class/net/$wdev" ] && ip link set dev "$wdev" txqueuelen 1000 2>/dev/null || :
 	done
 	for udev in usb0 usb1 ncm0 ecm0 rndis0; do
-		[ -d "/sys/class/net/$udev" ] && ip link set dev "$udev" txqueuelen 2000 2>/dev/null || :
+		{ [ -d "/sys/class/net/$udev" ] || [ -L "/sys/class/net/$udev" ]; } && ip link set dev "$udev" txqueuelen 2000 2>/dev/null || :
 	done
 	# Shrink 5G WAN txqueuelen (1000 -> 256) to prevent weak-signal uplink bufferbloat from stalling TCP ACKs
 	if [ -d /sys/class/net/rmnet_data0 ]; then
@@ -238,7 +238,7 @@ tune_runtime() {
 	fi
 	if [ -n "$TC_CMD" ]; then
 		for qdev in usb0 usb1 ncm0 ecm0 rndis0; do
-			[ -d "/sys/class/net/$qdev" ] && $TC_CMD qdisc replace dev "$qdev" root fq_codel target 5ms interval 50ms 2>/dev/null || :
+			{ [ -d "/sys/class/net/$qdev" ] || [ -L "/sys/class/net/$qdev" ]; } && $TC_CMD qdisc replace dev "$qdev" root fq_codel target 5ms interval 50ms 2>/dev/null || :
 		done
 		if [ -d /sys/class/net/rmnet_data0 ]; then
 			if [ -d /sys/class/net/rmnet_data0/queues/tx-1 ]; then

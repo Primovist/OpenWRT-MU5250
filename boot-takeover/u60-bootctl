@@ -40,7 +40,7 @@ case "$cmd" in
 		show_status
 		;;
 	once)
-		rm -f "$CUSTOM_BASE/DISABLE"
+		rm -f "$CUSTOM_BASE/DISABLE" "$STATE_DIR/poweroff_charger_once"
 		echo "0" > "$FAIL_FILE"
 		echo "once" > "$MODE_FILE"
 		sync
@@ -48,7 +48,7 @@ case "$cmd" in
 		show_status
 		;;
 	persistent)
-		rm -f "$CUSTOM_BASE/DISABLE"
+		rm -f "$CUSTOM_BASE/DISABLE" "$STATE_DIR/poweroff_charger_once"
 		echo "0" > "$FAIL_FILE"
 		echo "persistent" > "$MODE_FILE"
 		if [ "${container:-}" != "u60" ] && ! grep -q '"enabled"[[:space:]]*:[[:space:]]*false' "$STATE_DIR/voice.json" 2>/dev/null; then

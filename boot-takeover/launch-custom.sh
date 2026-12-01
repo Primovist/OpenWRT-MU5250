@@ -130,6 +130,72 @@ insmod_ko sitronix-ts.ko
 insmod_ko btpower.ko
 [ -w /sys/power/wake_unlock ] && echo "dummy_vote_for_reboot" > /sys/power/wake_unlock 2>/dev/null || :
 
+# Off-Mode Battery Charging Gate:
+# When woken by USB VBUS while powered off (or powered off with USB attached), decide-boot.sh sets
+# /tmp/.u60-offmode-charger and starts `u60-bootsplash --charger`. Keep Wi-Fi unloaded, USB UDC unbound,
+# OpenWrt procd stopped, and cellular RF in low-power (airplane) mode while ADSP qti_battery_charger
+# charges the battery quietly. If the user holds Power (>=1.2s), u60-bootsplash writes
+# /tmp/.u60-charger-poweron and seamlessly transitions into the OpenWrt boot splash right here!
+run_host_qmicli() {
+	if [ -x "$ROOTFS/usr/bin/qmicli" ] && [ -x "$ROOTFS/lib/ld-musl-aarch64.so.1" ]; then
+		"$ROOTFS/lib/ld-musl-aarch64.so.1" --library-path "$ROOTFS/usr/lib:$ROOTFS/lib" "$ROOTFS/usr/bin/qmicli" "$@" >/dev/null 2>&1 || :
+	elif command -v qmicli >/dev/null 2>&1; then
+		qmicli "$@" >/dev/null 2>&1 || :
+	fi
+}
+
+if [ -f /tmp/.u60-offmode-charger ] || [ -f /tmp/.u60-charger-poweron ]; then
+	_chg_mode="$(cat /tmp/.u60-offmode-charger 2>/dev/null || cat "$STATE_DIR/boot_mode" 2>/dev/null || echo persistent)"
+	if [ -f /tmp/.u60-offmode-charger ]; then
+		klog "Entering quiet off-mode USB battery charging (Wi-Fi/5G RF off; hold Power key to boot OpenWrt)"
+		[ -d /sys/kernel/config/usb_gadget ] || mount -t configfs none /sys/kernel/config 2>/dev/null || :
+		if [ -x "$ROOTFS/usr/libexec/u60-usb-switch.sh" ] && [ -f /sbin/usb/compositions/usb_switch ]; then
+			umount /sbin/usb/compositions/usb_switch 2>/dev/null || :
+			mount --bind "$ROOTFS/usr/libexec/u60-usb-switch.sh" /sbin/usb/compositions/usb_switch 2>/dev/null || :
+		fi
+		echo "" > /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null || :
+		echo powersave > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || :
+		_rf_lpm_done=0
+		while [ -f /tmp/.u60-offmode-charger ]; do
+			[ -f /tmp/.u60-charger-poweron ] && break
+			[ -f /tmp/.u60-charger-poweroff ] && exit 0
+			if [ "$_rf_lpm_done" = "0" ] && [ "$(cat /sys/class/remoteproc/remoteproc0/state 2>/dev/null || :)" = "running" ]; then
+				run_host_qmicli -d qrtr://3 --dms-set-operating-mode=low-power
+				_rf_lpm_done=1
+			fi
+			_bspid="$(cat /tmp/.u60-bootsplash.pid 2>/dev/null || :)"
+			if [ -z "$_bspid" ] || ! kill -0 "$_bspid" 2>/dev/null; then
+				[ -f /tmp/.u60-charger-poweron ] && break
+				[ -f /tmp/.u60-charger-poweroff ] && exit 0
+				for _bs in "$CUSTOM_BASE/bin/u60-bootsplash" "$ROOTFS/usr/sbin/u60-bootsplash"; do
+					if [ -x "$_bs" ]; then
+						"$_bs" --charger >/dev/null 2>&1 </dev/null &
+						echo "$!" > /tmp/.u60-bootsplash.pid 2>/dev/null || :
+						break
+					fi
+				done
+			fi
+			sleep 1
+		done
+		[ -f /tmp/.u60-charger-poweroff ] && exit 0
+		echo schedutil > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || :
+	fi
+
+	rm -f /tmp/.u60-offmode-charger /tmp/.u60-charger-poweron
+	klog "Power-key hold detected from off-mode charger -> resuming OpenWrt 25.12.6 boot!"
+	run_host_qmicli -d qrtr://3 --dms-set-operating-mode=online
+	if [ "$_chg_mode" = "once" ]; then
+		echo "stock" > "$STATE_DIR/boot_mode"
+		echo "STARTING_ONCE" > "$STATE_DIR/last_boot_status"
+	else
+		_cfails="$(cat "$STATE_DIR/boot_fail_count" 2>/dev/null || echo 0)"
+		case "$_cfails" in ''|*[!0-9]*) _cfails=0 ;; esac
+		echo "$((_cfails + 1))" > "$STATE_DIR/boot_fail_count"
+		echo "STARTING_PERSISTENT (from_charger)" > "$STATE_DIR/last_boot_status"
+	fi
+	sync
+fi
+
 mac_2g="$(uci -q get wireless.main_2g.macaddr 2>/dev/null | tr 'A-F' 'a-f' || :)"
 mac_5g="$(uci -q get wireless.main_5g.macaddr 2>/dev/null | tr 'A-F' 'a-f' || :)"
 [ -n "$mac_2g" ] || mac_2g="02:52:50:00:01:fe"
@@ -152,54 +218,65 @@ USB_HOST_PFX='${_usb_hpfx}'
 USB_SERIAL='${_usb_ser}'
 EOF
 
-# Bind-mount software-path USB gadget switcher (ecm.ecm / rndis.rndis instead of ipacm-dependent gsi.ecm)
+# Bind-mount software-path USB gadget switcher (ncm.0 / ecm.ecm instead of ipacm-dependent gsi.ecm / diag 0x0016)
+[ -d /sys/kernel/config/usb_gadget ] || mount -t configfs none /sys/kernel/config 2>/dev/null || :
 if [ -x "$ROOTFS/usr/libexec/u60-usb-switch.sh" ] && [ -f /sbin/usb/compositions/usb_switch ]; then
 	umount /sbin/usb/compositions/usb_switch 2>/dev/null || :
 	mount --bind "$ROOTFS/usr/libexec/u60-usb-switch.sh" /sbin/usb/compositions/usb_switch 2>/dev/null || :
 fi
 
-# Wait up to 10s for zte_ubus_bsp_usb + [zte_usb_switch] to enumerate USB Ethernet if cable is attached
-for _u in $(seq 1 10); do
-	([ -d /sys/class/net/usb0 ] || [ -d /sys/class/net/usb1 ] || [ -d /sys/class/net/ecm0 ] || [ -d /sys/class/net/rndis0 ]) && break
+ensure_openwrt_usb_gadget() {
+	_f1_tgt="$(readlink /sys/kernel/config/usb_gadget/g1/configs/c.1/f1 2>/dev/null || :)"
+	_udc_cur="$(cat /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null || :)"
+	_need_usb=0
+	if [ -f "$STATE_DIR/usb_force_rndis" ]; then
+		case "$_f1_tgt" in *rndis.rndis*) [ -z "$_udc_cur" ] && _need_usb=1 ;; *) _need_usb=1 ;; esac
+		_want_vid="0x19d2"; _want_pid="0x1403"; _want_fn="rndis,mass_storage"
+	elif [ -f "$STATE_DIR/usb_force_ecm" ] || [ ! -d /sys/kernel/config/usb_gadget/g1/functions/ncm.0 ]; then
+		case "$_f1_tgt" in *ecm.ecm*) [ -z "$_udc_cur" ] && _need_usb=1 ;; *) _need_usb=1 ;; esac
+		_want_vid="0x19d2"; _want_pid="0x1405"; _want_fn="ecm,mass_storage"
+	else
+		case "$_f1_tgt" in *ncm*) [ -z "$_udc_cur" ] && _need_usb=1 ;; *) _need_usb=1 ;; esac
+		_want_vid="0x19d2"; _want_pid="0x1405"; _want_fn="ncm,mass_storage"
+	fi
+
+	if [ "$_need_usb" = "1" ] && [ ! -f /tmp/u60-allow-diag-usb ]; then
+		udcname="$(ls -1 /sys/class/udc 2>/dev/null | head -n 1 || :)"
+		if [ -n "$udcname" ] && [ -x /sbin/usb/compositions/usb_switch ]; then
+			klog "Configuring USB Gadget composition ${_want_vid}:${_want_pid} (${_want_fn})"
+			from_adb="y" /sbin/usb/compositions/usb_switch "$_want_vid" "$_want_pid" "$_want_fn" "$_usb_ser" >/dev/null 2>&1 || :
+			for _u in 1 2 3 4 5; do
+				([ -d /sys/class/net/usb0 ] || [ -L /sys/class/net/usb0 ] || [ -d /sys/class/net/usb1 ] || [ -L /sys/class/net/usb1 ] || [ -d /sys/class/net/ecm0 ] || [ -L /sys/class/net/ecm0 ] || [ -d /sys/class/net/rndis0 ] || [ -L /sys/class/net/rndis0 ]) && break
+				sleep 1
+			done
+		fi
+	fi
+
+	for _uif in usb0 usb1 ecm0 rndis0 ncm0; do
+		if [ -d "/sys/class/net/$_uif" ] || [ -L "/sys/class/net/$_uif" ]; then
+			case "$_uif" in
+				usb0|usb1)
+					case "$(readlink "/sys/class/net/$_uif" 2>/dev/null || :)" in *xhci*) continue ;; esac
+					;;
+			esac
+			case "$_uif" in
+				usb0|ecm0) _umac="${_usb_pfx}:fe" ;;
+				rndis0)    _umac="${_usb_pfx}:fd" ;;
+				*)         _umac="${_usb_pfx}:fc" ;;
+			esac
+			ip link set dev "$_uif" down 2>/dev/null || :
+			ip link set dev "$_uif" address "$_umac" 2>/dev/null || :
+			ip link set dev "$_uif" up 2>/dev/null || :
+		fi
+	done
+}
+
+# Wait briefly for S04usb.init ConfigFS g1 creation, then immediately arm CDC-NCM gadget
+for _u in 1 2 3 4 5; do
+	[ -d /sys/kernel/config/usb_gadget/g1/functions ] && break
 	sleep 1
 done
-
-# Upgrade early-boot gsi.ecm/gsi.rndis/ecm.ecm (if bound before bind-mount) or unbound UDC to high-speed CDC-NCM path
-_f1_tgt="$(readlink /sys/kernel/config/usb_gadget/g1/configs/c.1/f1 2>/dev/null || :)"
-if [ ! -d /sys/class/net/rndis0 ]; then
-	case "$_f1_tgt" in
-		*gsi.ecm*|*gsi.rndis*|*ecm.ecm*|"")
-			if [ "$_f1_tgt" = "" ] || [ ! -f "$STATE_DIR/usb_force_ecm" ]; then
-				udcname="$(ls -1 /sys/class/udc 2>/dev/null | head -n 1 || :)"
-				if [ -n "$udcname" ] && [ -x /sbin/usb/compositions/usb_switch ]; then
-					klog "Configuring high-speed CDC-NCM USB Gadget composition 0x19d2:0x1405 (ncm.0)"
-					from_adb="y" /sbin/usb/compositions/usb_switch 0x19d2 0x1405 ncm,mass_storage "$_usb_ser" >/dev/null 2>&1 || :
-					for _u in 1 2 3 4 5; do
-						([ -d /sys/class/net/usb0 ] || [ -d /sys/class/net/usb1 ]) && break
-						sleep 1
-					done
-				fi
-			fi
-			;;
-	esac
-fi
-for _uif in usb0 usb1 ecm0 rndis0 ncm0; do
-	if [ -d "/sys/class/net/$_uif" ]; then
-		case "$_uif" in
-			usb0|usb1)
-				case "$(readlink "/sys/class/net/$_uif" 2>/dev/null || :)" in *xhci*) continue ;; esac
-				;;
-		esac
-		case "$_uif" in
-			usb0|ecm0) _umac="${_usb_pfx}:fe" ;;
-			rndis0)    _umac="${_usb_pfx}:fd" ;;
-			*)         _umac="${_usb_pfx}:fc" ;;
-		esac
-		ip link set dev "$_uif" down 2>/dev/null || :
-		ip link set dev "$_uif" address "$_umac" 2>/dev/null || :
-		ip link set dev "$_uif" up 2>/dev/null || :
-	fi
-done
+ensure_openwrt_usb_gadget
 
 # 3. Tune WCN7851 Wi-Fi 7 INI (6GHz 320MHz + TSOEnable=1 + gIPAConfig=0) in RAM via bind-mount BEFORE loading wlan.ko
 #    CRITICAL: Keep Stock's persistent /etc/misc/wifi/WCNSS_qcom_cfg.ini at factory gIPAConfig=0x46d so booting
@@ -350,6 +427,7 @@ if [ ! -s "$OPENCLASH_DATA/config/u60.yaml" ] && [ -s "$MIHOMO_DATA/config.yaml"
 fi
 
 mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev" "$ROOTFS/tmp" "$ROOTFS/etc/mihomo" "$ROOTFS/etc/openclash" "$ROOTFS/data/openwrt-custom" "$MIHOMO_DATA"
+ensure_openwrt_usb_gadget
 
 # 4. Launch OpenWrt 25.12.6 subreaper procd inside private mount namespace
 echo "2|启动服务" > /tmp/.u60-boot-stage 2>/dev/null || :
@@ -422,7 +500,7 @@ fi
 
 # Ensure USB Ethernet interfaces are enslaved to br-lan if plugged in
 for _uif in usb0 usb1 ecm0 rndis0 ncm0; do
-	if [ -d "/sys/class/net/$_uif" ]; then
+	if [ -d "/sys/class/net/$_uif" ] || [ -L "/sys/class/net/$_uif" ]; then
 		case "$_uif" in
 			usb0|usb1)
 				case "$(readlink "/sys/class/net/$_uif" 2>/dev/null || :)" in *xhci*) continue ;; esac
