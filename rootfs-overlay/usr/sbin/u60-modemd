@@ -860,7 +860,7 @@ function poll_sms_summary() {
 		             (total_cnt > 0 && cur_sig != prev_sms_sig && cached_slow.sms_latest_time >= prev_sms_time);
 		if (is_new) {
 			let bcfg = json(read_first(BARK_CFG, '{}') || '{}') || {};
-			let defer_to_bark = !!(bcfg.enabled && length(trim('' + (bcfg.device_key || ''))) > 0 &&
+			let defer_to_bark = !!(bcfg.enabled && is_push_cfg_ready(bcfg) &&
 			                       (bcfg.auto_read_sms || bcfg.auto_delete_pushed));
 			if (defer_to_bark) {
 				system('flock -n /tmp/u60-bark.lock /usr/sbin/u60-bark check >/dev/null 2>&1 &');
@@ -1121,14 +1121,48 @@ function load_speedtest_cfg() {
 	return { selected: sel, nodes };
 }
 
+function push_cfg_channels(c) {
+	let chs = [];
+	let bark_en = (c.bark_enabled != null) ? !!c.bark_enabled : (length(trim('' + (c.device_key || ''))) > 0 || (!c.wecom_enabled && !c.tg_enabled && !c.webhook_enabled));
+	if (bark_en && length(trim('' + (c.device_key || ''))) > 0) push(chs, 'bark');
+	if (c.wecom_enabled && length(trim('' + (c.wecom_webhook || ''))) > 0) push(chs, 'wecom');
+	if (c.tg_enabled && length(trim('' + (c.tg_bot_token || ''))) > 0 && length(trim('' + (c.tg_chat_id || ''))) > 0) push(chs, 'tg');
+	if (c.webhook_enabled && length(trim('' + (c.webhook_url || ''))) > 0) push(chs, 'webhook');
+	return chs;
+}
+
+function is_push_cfg_ready(c) {
+	return length(push_cfg_channels(c || {})) > 0;
+}
+
+function format_push_channels(chs) {
+	if (!chs || length(chs) == 0) return '未配置';
+	if (length(chs) == 1) {
+		if (chs[0] == 'bark') return 'Bark';
+		if (chs[0] == 'wecom') return '企业微信';
+		if (chs[0] == 'tg') return 'Telegram';
+		if (chs[0] == 'webhook') return 'Webhook';
+	}
+	let sn = [];
+	for (let x in chs) {
+		if (x == 'bark') push(sn, 'Bark');
+		else if (x == 'wecom') push(sn, '企微');
+		else if (x == 'tg') push(sn, 'TG');
+		else if (x == 'webhook') push(sn, 'Webhook');
+	}
+	return join('+', sn);
+}
+
 function load_bark_summary() {
 	let c = json(read_first(BARK_CFG, '{}') || '{}') || {};
 	let h = json(read_first(BARK_HIST, '') || read_first('/tmp/u60-bark-history.json', '[]') || '[]');
 	let last = (type(h) == 'array' && length(h) > 0) ? h[0] : null;
-	let has_key = length(trim('' + (c.device_key || ''))) > 0;
+	let chs = push_cfg_channels(c);
+	let has_ch = length(chs) > 0;
 	return {
-		enabled: !!(c.enabled && has_key),
-		configured: has_key,
+		enabled: !!(c.enabled && has_ch),
+		configured: has_ch,
+		channels: format_push_channels(chs),
 		server: c.server || 'https://api.day.app',
 		group: c.group || 'U60Pro短信',
 		auto_read_sms: !!c.auto_read_sms,
@@ -2090,6 +2124,7 @@ function build_full_state(ui_active) {
 		sms_latest_time: cached_slow.sms_latest_time,
 		bark_enabled: bark_sum.enabled,
 		bark_configured: bark_sum.configured,
+		bark_channels: bark_sum.channels,
 		bark_group: bark_sum.group,
 		bark_auto_read_sms: bark_sum.auto_read_sms,
 		bark_auto_read_mc: bark_sum.auto_read_missed_call,
@@ -2228,7 +2263,7 @@ if (ARGV[0] == '--sms-now') {
 	prev_sms_sig = `${prev_sms_cnt}|${prev_sms_time}|${cur.sms_latest_sender || ''}`;
 	poll_sms_summary();
 	let bcfg_now = json(read_first(BARK_CFG, '{}') || '{}') || {};
-	let defer_bark_now = !!(bcfg_now.enabled && length(trim('' + (bcfg_now.device_key || ''))) > 0 &&
+	let defer_bark_now = !!(bcfg_now.enabled && is_push_cfg_ready(bcfg_now) &&
 	                        (bcfg_now.auto_read_sms || bcfg_now.auto_delete_pushed));
 	if (defer_bark_now) {
 		system('flock -n /tmp/u60-bark.lock /usr/sbin/u60-bark check >/dev/null 2>&1 &');

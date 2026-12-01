@@ -3602,13 +3602,26 @@ static int draw_sub_settings(gfx_ctx_t *g, const u60_state_t *s, const gfx_theme
     gfx_chevron_right(g, 294.0f, 236.0f, 4.2f, th->txt_sub, 245);
     gfx_hit_add(g, 164, 214, 146, 44, ACT_POWER_MENU, 0);
 
-    /* Row 4: 消息推送 (Bark) & 内存释放 (y=264, h=50) */
+    /* Row 4: 消息推送 & 内存释放 (y=264, h=50) */
     gfx_glass_card(g, 10, 264, 146, 50, 14, s->bark_enabled);
     gfx_icon_badge(g, 20, 275, 28, RGB(139, 92, 246), ICON_BELL);
     gfx_text_vcenter(g, FONT_UI, 14, 56, 280, "消息推送", th->txt_main, 255, ALIGN_LEFT);
-    gfx_text_vcenter(g, FONT_UI, 12, 56, 299,
-                     s->bark_enabled ? (s->bark_configured ? "Bark 已启用" : "未配置密钥") : "Bark 未启用",
-                     th->txt_muted, 255, ALIGN_LEFT);
+    {
+        char psub[48], pfit[48];
+        if (s->bark_enabled && s->bark_configured) {
+            const char *ch = s->bark_channels[0] ? s->bark_channels : "已启用";
+            if (!strcmp(ch, "已启用"))
+                snprintf(psub, sizeof(psub), "已启用");
+            else
+                snprintf(psub, sizeof(psub), "%s 已启用", ch);
+        } else if (s->bark_configured) {
+            snprintf(psub, sizeof(psub), "未启用");
+        } else {
+            snprintf(psub, sizeof(psub), "未配置通道");
+        }
+        utf8_fit_px(pfit, sizeof(pfit), psub, FONT_UI, 11, 92);
+        gfx_text_vcenter(g, FONT_UI, 11, 56, 299, pfit, th->txt_muted, 255, ALIGN_LEFT);
+    }
     gfx_hit_add(g, 10, 264, 146, 50, ACT_OPEN_SUB, SUB_BARK);
 
     int mem_pct = 22;
@@ -4693,20 +4706,21 @@ static int draw_sub_bark(gfx_ctx_t *g, const u60_state_t *s, uint32_t now_ms, co
     gfx_glass_card(g, 10, y, 300, 158, 16, s->bark_enabled);
     const char *k[5] = {
         "推送服务状态",
-        "推送密钥",
-        "通知分组",
+        "启用推送通道",
+        "通知分组标识",
         "最近推送时间",
         "最近推送结果"
     };
     char v[5][48];
     snprintf(v[0], sizeof(v[0]), "%s", s->bark_enabled ? "已启用" : "未启用");
-    snprintf(v[1], sizeof(v[1]), "%s", s->bark_configured ? "已配置" : "未配置（请在 Web 后台设置）");
+    snprintf(v[1], sizeof(v[1]), "%s",
+             s->bark_configured ? (s->bark_channels[0] ? s->bark_channels : "已配置") : "未配置（请在网页后台设置）");
     snprintf(v[2], sizeof(v[2]), "%s", s->bark_group[0] ? s->bark_group : "U60Pro");
     snprintf(v[3], sizeof(v[3]), "%s", s->bark_last_time[0] ? s->bark_last_time : "暂无记录");
     if (!s->bark_last_time[0])
         snprintf(v[4], sizeof(v[4]), "等待新消息或测试通知");
     else if (s->bark_last_ok)
-        snprintf(v[4], sizeof(v[4]), "发送成功 (%s)", s->bark_last_sender[0] ? s->bark_last_sender : "Bark");
+        snprintf(v[4], sizeof(v[4]), "发送成功 (%s)", s->bark_last_sender[0] ? s->bark_last_sender : "推送");
     else
         snprintf(v[4], sizeof(v[4]), "发送失败");
 
@@ -4725,7 +4739,7 @@ static int draw_sub_bark(gfx_ctx_t *g, const u60_state_t *s, uint32_t now_ms, co
     gfx_glass_card(g, 10, y, 300, 128, 16, 0);
 
     gfx_text_vcenter(g, FONT_UI, 14, 22, y + 22, "短信转发后自动已读", th->txt_main, 255, ALIGN_LEFT);
-    gfx_text_vcenter(g, FONT_UI, 11, 22, y + 44, "Bark 推送成功后本机不再显示未读", th->txt_muted, 235, ALIGN_LEFT);
+    gfx_text_vcenter(g, FONT_UI, 11, 22, y + 44, "消息推送成功后本机不再显示未读", th->txt_muted, 235, ALIGN_LEFT);
     gfx_ios_switch(g, 258, y + 21, 38, 22, s->bark_auto_read_sms);
     gfx_hit_add(g, 10, y, 300, 64, ACT_BARK_TOGGLE_SMS_READ, 0);
 
@@ -4734,7 +4748,7 @@ static int draw_sub_bark(gfx_ctx_t *g, const u60_state_t *s, uint32_t now_ms, co
                   th->is_light ? 16 : 22);
 
     gfx_text_vcenter(g, FONT_UI, 14, 22, y + 86, "未接来电转发后自动已读", th->txt_main, 255, ALIGN_LEFT);
-    gfx_text_vcenter(g, FONT_UI, 11, 22, y + 108, "Bark 推送成功后本机不再提示未读", th->txt_muted, 235, ALIGN_LEFT);
+    gfx_text_vcenter(g, FONT_UI, 11, 22, y + 108, "消息推送成功后本机不再提示未读", th->txt_muted, 235, ALIGN_LEFT);
     gfx_ios_switch(g, 258, y + 85, 38, 22, s->bark_auto_read_mc);
     gfx_hit_add(g, 10, y + 64, 300, 64, ACT_BARK_TOGGLE_MC_READ, 0);
 
@@ -5056,7 +5070,7 @@ static void draw_subpage(gfx_ctx_t *g, ui_nav_t *nv, const u60_state_t *s, uint3
     case SUB_CHARTS:    title = "系统状态监控"; break;
     case SUB_TRAFFIC:   title = "流量统计与限额"; break;
     case SUB_IPCHECK:   title = "出口 IP 查询"; break;
-    case SUB_BARK:      title = "消息推送 (Bark)"; break;
+    case SUB_BARK:      title = "消息推送"; break;
     case SUB_TOOLS:     title = "应用"; break;
     case SUB_SETTINGS:  title = "设置"; break;
     case SUB_VOICE_LOG:
