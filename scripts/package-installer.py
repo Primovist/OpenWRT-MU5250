@@ -109,6 +109,8 @@ config device
 \tlist ports 'rndis0'
 \tlist ports 'usb0'
 \tlist ports 'usb1'
+\tlist ports 'usb2'
+\tlist ports 'usb3'
 \tlist ports 'ncm0'
 
 config interface 'lan'

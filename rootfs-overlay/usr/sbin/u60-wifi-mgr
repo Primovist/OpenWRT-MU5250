@@ -993,10 +993,10 @@ function get_live_status() {
 	let usb_ports = {};
 	let any_usb_carrier = false;
 	const USB_PEER_CACHE = '/tmp/u60-usb-peer.json';
-	for (let uif in ['ecm0', 'rndis0', 'usb0', 'usb1', 'ncm0']) {
+	for (let uif in ['ecm0', 'rndis0', 'usb0', 'usb1', 'usb2', 'usb3', 'ncm0']) {
 		let lnk = fs.readlink(`/sys/class/net/${uif}`);
 		if (!lnk) continue;
-		if ((uif == 'usb0' || uif == 'usb1') && index(lnk, 'xhci') >= 0) continue;
+		if (substr(uif, 0, 3) == 'usb' && index(lnk, 'xhci') >= 0) continue;
 
 		let c_raw = fs.readfile(`/sys/class/net/${uif}/carrier`);
 		let carrier_up = false;
@@ -1005,12 +1005,12 @@ function get_live_status() {
 			carrier_up = (trim(c_raw) == '1');
 			if (carrier_up) pstr = trim(fs.readfile(`/sys/class/net/${uif}/brport/port_no`) || '');
 		} else if (udc_st == '' || udc_st == 'configured') {
-			// After dwc3 UDC unbind/rebind on Linux 5.15, u_ether reuses usb0 while gadget/net/usb0
+			// After dwc3 UDC unbind/rebind on Linux 5.15, u_ether reuses usbX while gadget/net/usbX
 			// sysfs kobject becomes a dangling symlink; query live RTNETLINK flags & port_no directly.
 			let dtxt = sh(`ip -d link show dev ${uif}`);
-			if (match(dtxt, /<[^>]*\bLOWER_UP\b/) && !match(dtxt, /<[^>]*\bNO-CARRIER\b/)) {
+			if (match(dtxt, /[,<]LOWER_UP[,>]/) && !match(dtxt, /[,<]NO-CARRIER[,>]/)) {
 				carrier_up = true;
-				let pm = match(dtxt, /\bport_no\s+(0x[0-9a-fA-F]+|\d+)/);
+				let pm = match(dtxt, /[ \t]port_no[ \t]+(0x[0-9a-fA-F]+|[0-9]+)/);
 				if (pm) pstr = pm[1];
 			}
 		}
@@ -1222,10 +1222,10 @@ function apply_wifi() {
 	if (expected > 0) sleep(800); // Let hostapd AP-CSA-FINISHED complete before applying txpower limit
 
 	// Apply explicit TX power limits and bridge enslavement for USB multi-OS + AP interfaces
-	for (let uif in ['ecm0', 'rndis0', 'usb0', 'usb1', 'ncm0']) {
+	for (let uif in ['ecm0', 'rndis0', 'usb0', 'usb1', 'usb2', 'usb3', 'ncm0']) {
 		let ulnk = fs.readlink(`/sys/class/net/${uif}`);
 		if (ulnk) {
-			if ((uif == 'usb0' || uif == 'usb1') && index(ulnk, 'xhci') >= 0)
+			if (substr(uif, 0, 3) == 'usb' && index(ulnk, 'xhci') >= 0)
 				continue;
 			sh_rc(`ip link set dev ${uif} master br-lan; ip link set dev ${uif} up`);
 		}

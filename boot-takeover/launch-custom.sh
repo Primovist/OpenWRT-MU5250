@@ -207,8 +207,10 @@ _m4="${_rest%%:*}";  _rest="${_rest#*:}"
 _m5="${_rest%%:*}"
 _usb_b5="$(printf '%02x' $(( (0x${_m5:-01} + 1) & 0xff )) 2>/dev/null || echo 02)"
 _usb_hb5="$(printf '%02x' $(( (0x${_m5:-01} + 2) & 0xff )) 2>/dev/null || echo 03)"
+_usb_hm1="$(printf '%02x' $(( 0x${_m1:-34} & 0xfc )) 2>/dev/null || echo 34)"
+[ "$_usb_hm1" = "00" ] && _usb_hm1="34"
 _usb_pfx="${_m1:-02}:${_m2:-52}:${_m3:-50}:${_m4:-00}:${_usb_b5}"
-_usb_hpfx="${_m1:-02}:${_m2:-52}:${_m3:-50}:${_m4:-00}:${_usb_hb5}"
+_usb_hpfx="${_usb_hm1}:${_m2:-52}:${_m3:-50}:${_m4:-00}:${_usb_hb5}"
 _usb_ser="$(cat /sys/kernel/config/usb_gadget/g1/strings/0x409/serialnumber 2>/dev/null || :)"
 case "$_usb_ser" in ""|0123456789ABCDEF) _usb_ser="$(cat /logfs/debug.serial 2>/dev/null || :)" ;; esac
 [ -n "$_usb_ser" ] || _usb_ser="MU5250ZTED0000000"
@@ -218,11 +220,15 @@ USB_HOST_PFX='${_usb_hpfx}'
 USB_SERIAL='${_usb_ser}'
 EOF
 
-# Bind-mount software-path USB gadget switcher (ncm.0 / ecm.ecm instead of ipacm-dependent gsi.ecm / diag 0x0016)
+# Bind-mount software-path USB gadget switcher (CDC-ECM + auto Windows RNDIS instead of gsi.ecm / diag 0x0016)
 [ -d /sys/kernel/config/usb_gadget ] || mount -t configfs none /sys/kernel/config 2>/dev/null || :
 if [ -x "$ROOTFS/usr/libexec/u60-usb-switch.sh" ] && [ -f /sbin/usb/compositions/usb_switch ]; then
 	umount /sbin/usb/compositions/usb_switch 2>/dev/null || :
 	mount --bind "$ROOTFS/usr/libexec/u60-usb-switch.sh" /sbin/usb/compositions/usb_switch 2>/dev/null || :
+fi
+if [ -f /sys/class/android_usb/android0/usb_op ] && [ ! -f /tmp/u60-allow-diag-usb ]; then
+	[ "$(cat /sys/class/android_usb/android0/usb_op 2>/dev/null || :)" = "2" ] || \
+		echo 2 > /sys/class/android_usb/android0/usb_op 2>/dev/null || :
 fi
 
 ensure_openwrt_usb_gadget() {
@@ -231,13 +237,13 @@ ensure_openwrt_usb_gadget() {
 	_need_usb=0
 	if [ -f "$STATE_DIR/usb_force_rndis" ]; then
 		case "$_f1_tgt" in *rndis.rndis*) [ -z "$_udc_cur" ] && _need_usb=1 ;; *) _need_usb=1 ;; esac
-		_want_vid="0x19d2"; _want_pid="0x1403"; _want_fn="rndis,mass_storage"
-	elif [ -f "$STATE_DIR/usb_force_ecm" ] || [ ! -d /sys/kernel/config/usb_gadget/g1/functions/ncm.0 ]; then
-		case "$_f1_tgt" in *ecm.ecm*) [ -z "$_udc_cur" ] && _need_usb=1 ;; *) _need_usb=1 ;; esac
-		_want_vid="0x19d2"; _want_pid="0x1405"; _want_fn="ecm,mass_storage"
-	else
+		_want_vid="0x19d2"; _want_pid="0x1403"; _want_fn="rndis"
+	elif [ -f "$STATE_DIR/usb_force_ncm" ] && [ -d /sys/kernel/config/usb_gadget/g1/functions/ncm.0 ]; then
 		case "$_f1_tgt" in *ncm*) [ -z "$_udc_cur" ] && _need_usb=1 ;; *) _need_usb=1 ;; esac
-		_want_vid="0x19d2"; _want_pid="0x1405"; _want_fn="ncm,mass_storage"
+		_want_vid="0x19d2"; _want_pid="0x1405"; _want_fn="ncm"
+	else
+		case "$_f1_tgt" in *ecm.ecm*|*rndis.rndis*) [ -z "$_udc_cur" ] && _need_usb=1 ;; *) _need_usb=1 ;; esac
+		_want_vid="0x19d2"; _want_pid="0x1405"; _want_fn="ecm"
 	fi
 
 	if [ "$_need_usb" = "1" ] && [ ! -f /tmp/u60-allow-diag-usb ]; then
@@ -246,23 +252,25 @@ ensure_openwrt_usb_gadget() {
 			klog "Configuring USB Gadget composition ${_want_vid}:${_want_pid} (${_want_fn})"
 			from_adb="y" /sbin/usb/compositions/usb_switch "$_want_vid" "$_want_pid" "$_want_fn" "$_usb_ser" >/dev/null 2>&1 || :
 			for _u in 1 2 3 4 5; do
-				([ -d /sys/class/net/usb0 ] || [ -L /sys/class/net/usb0 ] || [ -d /sys/class/net/usb1 ] || [ -L /sys/class/net/usb1 ] || [ -d /sys/class/net/ecm0 ] || [ -L /sys/class/net/ecm0 ] || [ -d /sys/class/net/rndis0 ] || [ -L /sys/class/net/rndis0 ]) && break
+				([ -d /sys/class/net/usb0 ] || [ -L /sys/class/net/usb0 ] || [ -d /sys/class/net/usb1 ] || [ -L /sys/class/net/usb1 ] || [ -d /sys/class/net/usb2 ] || [ -L /sys/class/net/usb2 ] || [ -d /sys/class/net/ecm0 ] || [ -L /sys/class/net/ecm0 ] || [ -d /sys/class/net/rndis0 ] || [ -L /sys/class/net/rndis0 ]) && break
 				sleep 1
 			done
 		fi
 	fi
 
-	for _uif in usb0 usb1 ecm0 rndis0 ncm0; do
+	for _uif in usb0 usb1 usb2 usb3 ecm0 rndis0 ncm0; do
 		if [ -d "/sys/class/net/$_uif" ] || [ -L "/sys/class/net/$_uif" ]; then
 			case "$_uif" in
-				usb0|usb1)
+				usb*)
 					case "$(readlink "/sys/class/net/$_uif" 2>/dev/null || :)" in *xhci*) continue ;; esac
 					;;
 			esac
 			case "$_uif" in
 				usb0|ecm0) _umac="${_usb_pfx}:fe" ;;
 				rndis0)    _umac="${_usb_pfx}:fd" ;;
-				*)         _umac="${_usb_pfx}:fc" ;;
+				usb1|ncm0) _umac="${_usb_pfx}:fc" ;;
+				usb2)      _umac="${_usb_pfx}:fa" ;;
+				*)         _umac="${_usb_pfx}:f9" ;;
 			esac
 			ip link set dev "$_uif" down 2>/dev/null || :
 			ip link set dev "$_uif" address "$_umac" 2>/dev/null || :
@@ -499,10 +507,10 @@ if [ "$healthy" != "1" ]; then
 fi
 
 # Ensure USB Ethernet interfaces are enslaved to br-lan if plugged in
-for _uif in usb0 usb1 ecm0 rndis0 ncm0; do
+for _uif in usb0 usb1 usb2 usb3 ecm0 rndis0 ncm0; do
 	if [ -d "/sys/class/net/$_uif" ] || [ -L "/sys/class/net/$_uif" ]; then
 		case "$_uif" in
-			usb0|usb1)
+			usb*)
 				case "$(readlink "/sys/class/net/$_uif" 2>/dev/null || :)" in *xhci*) continue ;; esac
 				;;
 		esac

@@ -353,10 +353,10 @@ if [ -n "${IPV6_ADDR:-}" ]; then
 				*) ip -6 addr del "$a6" dev br-lan 2>/dev/null || : ;;
 			esac
 		done
-		for _bp in usb0 usb1 ecm0 rndis0 ncm0 wlan2; do
+		for _bp in usb0 usb1 usb2 usb3 ecm0 rndis0 ncm0 wlan2; do
 			[ -d "/sys/class/net/$_bp" ] || [ -L "/sys/class/net/$_bp" ] || continue
 			case "$_bp" in
-				usb0|usb1)
+				usb*)
 					case "$(readlink "/sys/class/net/$_bp" 2>/dev/null || :)" in *xhci*) continue ;; esac
 					;;
 			esac
@@ -379,10 +379,10 @@ else
 		uci -q delete network.lan.ip6prefix || :
 		uci commit network
 	fi
-	for _bp in usb0 usb1 ecm0 rndis0 ncm0 wlan2; do
-		[ -d "/sys/class/net/$_bp" ] || continue
+	for _bp in usb0 usb1 usb2 usb3 ecm0 rndis0 ncm0 wlan2; do
+		[ -d "/sys/class/net/$_bp" ] || [ -L "/sys/class/net/$_bp" ] || continue
 		case "$_bp" in
-			usb0|usb1)
+			usb*)
 				case "$(readlink "/sys/class/net/$_bp" 2>/dev/null || :)" in *xhci*) continue ;; esac
 				;;
 		esac

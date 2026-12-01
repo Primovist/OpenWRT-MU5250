@@ -219,7 +219,7 @@ tune_runtime() {
 	for wdev in wlan0 wlan2; do
 		[ -d "/sys/class/net/$wdev" ] && ip link set dev "$wdev" txqueuelen 1000 2>/dev/null || :
 	done
-	for udev in usb0 usb1 ncm0 ecm0 rndis0; do
+	for udev in usb0 usb1 usb2 usb3 ncm0 ecm0 rndis0; do
 		{ [ -d "/sys/class/net/$udev" ] || [ -L "/sys/class/net/$udev" ]; } && ip link set dev "$udev" txqueuelen 2000 2>/dev/null || :
 	done
 	# Shrink 5G WAN txqueuelen (1000 -> 256) to prevent weak-signal uplink bufferbloat from stalling TCP ACKs
@@ -237,7 +237,7 @@ tune_runtime() {
 		TC_CMD="/proc/1/root/lib/ld-musl-aarch64.so.1 --library-path /proc/1/root/usr/lib:/proc/1/root/lib /proc/1/root/usr/sbin/tc"
 	fi
 	if [ -n "$TC_CMD" ]; then
-		for qdev in usb0 usb1 ncm0 ecm0 rndis0; do
+		for qdev in usb0 usb1 usb2 usb3 ncm0 ecm0 rndis0; do
 			{ [ -d "/sys/class/net/$qdev" ] || [ -L "/sys/class/net/$qdev" ]; } && $TC_CMD qdisc replace dev "$qdev" root fq_codel target 5ms interval 50ms 2>/dev/null || :
 		done
 		if [ -d /sys/class/net/rmnet_data0 ]; then
@@ -263,13 +263,13 @@ tune_runtime() {
 		[ -d "$rxq" ] || continue
 		echo 0 > "$rxq/rps_cpus" 2>/dev/null || :
 	done
-	for dev in wlan0 wlan2 rmnet_data0 rmnet_ipa0 usb0 usb1 ecm0 rndis0 ncm0; do
+	for dev in wlan0 wlan2 rmnet_data0 rmnet_ipa0 usb0 usb1 usb2 usb3 ecm0 rndis0 ncm0; do
 		[ -d "/sys/class/net/$dev/queues" ] || continue
 		rps_mask="e"
 		case "$dev" in
 			rmnet_ipa0) rps_mask="8" ;; # Qualcomm sdxpinn pnd_rps_mask=8 (CPU3 dedicated stage-1 QMAPv5 deaggregation)
 			rmnet_data0) rps_mask="6" ;; # Qualcomm sdxpinn vnd_rps_mask=6 (CPU1+CPU2 dedicated stage-2 L3/L4/NAT/TPROXY)
-			usb0|usb1|ecm0|rndis0|ncm0) rps_mask="d" ;; # CPU0+CPU2+CPU3 while CPU1 is dedicated to irq/149-dwc3
+			usb*|ecm0|rndis0|ncm0) rps_mask="d" ;; # CPU0+CPU2+CPU3 while CPU1 is dedicated to irq/149-dwc3
 		esac
 		for rxq in /sys/class/net/$dev/queues/rx-*; do
 			[ -d "$rxq" ] || continue
