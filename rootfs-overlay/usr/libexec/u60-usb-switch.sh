@@ -62,6 +62,34 @@ for pm in /sys/devices/platform/soc/a600000.ssusb/power/control \
 	[ -f "$pm" ] && echo auto > "$pm" 2>/dev/null || :
 done
 
+quiesce_usb_netdevs() {
+	_dyn_ifs=""
+	for _ifp in "$G1"/functions/*/ifname; do
+		[ -f "$_ifp" ] || continue
+		_ifv="$(cat "$_ifp" 2>/dev/null || :)"
+		case "$_ifv" in
+			""|*"("*|*" "*) ;;
+			*) _dyn_ifs="$_dyn_ifs $_ifv" ;;
+		esac
+	done
+	_quiesced=0
+	for uif in usb0 usb1 usb2 usb3 ecm0 rndis0 ncm0 $_dyn_ifs; do
+		[ -d "/sys/class/net/$uif" ] || [ -L "/sys/class/net/$uif" ] || continue
+		case "$uif" in
+			usb*)
+				devp="$(readlink "/sys/class/net/$uif" 2>/dev/null || :)"
+				case "$devp" in *xhci*) continue ;; esac
+				;;
+		esac
+		ip link set dev "$uif" down 2>/dev/null || :
+		ip link set dev "$uif" nomaster 2>/dev/null || :
+		_quiesced=1
+	done
+	if [ "$_quiesced" = "1" ]; then
+		ucode -e 'sleep(150)' 2>/dev/null || sleep 1
+	fi
+}
+
 enslave_usb_netdevs() {
 	[ -d /sys/class/net/br-lan ] || return 0
 	ip link set dev br-lan up 2>/dev/null || :
@@ -265,9 +293,11 @@ echo "$$" > /tmp/usb_bind_in_progress
 trap 'rm -f /tmp/usb_bind_in_progress' EXIT INT TERM
 cd "$G1" || exit 1
 
-# Always cleanly detach UDC before mutating ConfigFS function symlinks
+# Quiesce & detach USB gadget netdevs from br-lan BEFORE unbinding UDC / unlinking f_ncm
+# so active Wi-Fi bridge flood frames never hit ncm_wrap_ntb() / hrtimer during ncm_unbind()!
+quiesce_usb_netdevs
 echo "" > UDC 2>/dev/null || :
-ucode -e 'sleep(120)' 2>/dev/null || sleep 1
+ucode -e 'sleep(150)' 2>/dev/null || sleep 1
 
 rm -f os_desc/c* configs/c*/f* 2>/dev/null || :
 rmdir configs/c.2/strings/* configs/c.3/strings/* 2>/dev/null || :
@@ -394,9 +424,9 @@ while [ "$tries" -lt 10 ]; do
 	sleep 1
 done
 
-rm -f /tmp/usb_bind_in_progress
 ucode -e 'sleep(180)' 2>/dev/null || sleep 1
 enslave_usb_netdevs
+rm -f /tmp/usb_bind_in_progress
 
 echo "$(date '+%Y-%m-%d %H:%M:%S') [u60-usb-switch] bound $vid:$pid ($fuctions) -> ${udcname:-none}" >> "$LOG_FILE" 2>/dev/null || :
 cd /

@@ -1219,6 +1219,7 @@ int state_poll(u60_state_t *s, uint32_t now_ms)
             s->usb_current_ma = (int)json_get_int(sec, "usb_current_ma", 0);
             if (json_get(sec, "usb_power_w", v, sizeof(v))) s->usb_power_w = atof(v);
             if (json_get(sec, "bat_power_w", v, sizeof(v))) s->bat_power_w = atof(v);
+            if (json_get(sec, "otg_power_w", v, sizeof(v))) s->otg_power_w = atof(v);
         }
 
         if (json_get(js, "wifi", sec, sizeof(sec))) {

@@ -185,6 +185,7 @@ typedef struct {
     int  usb_current_ma;
     double usb_power_w;
     double bat_power_w;
+    double otg_power_w;
     double power_w;
     int  bat_cap_mah;
     int  bat_health_pct;

@@ -2881,7 +2881,7 @@ static void draw_page_home(gfx_ctx_t *g, const u60_state_t *s, const gfx_theme_t
         else
             snprintf(buf, sizeof(buf), "温度 %d °C", s->temp_bat);
     } else if (pkind == 3) {
-        double pw = (s->bat_power_w > 0.05) ? s->bat_power_w : s->power_w;
+        double pw = (s->otg_power_w > 0.01) ? s->otg_power_w : s->power_w;
         if (pw > 0.05) snprintf(buf, sizeof(buf), "输出 %.1f W", pw);
         else snprintf(buf, sizeof(buf), "温度 %d °C", s->temp_bat);
     } else if (pkind == 1) {
@@ -4346,7 +4346,7 @@ static int draw_sub_battery(gfx_ctx_t *g, const u60_state_t *s, const gfx_theme_
     snprintf(vals[0], sizeof(vals[0]), "%d%% · %s", s->bat_pct, st_zh);
 
     if (pkind == 3) {
-        double pw = (s->bat_power_w > 0.01) ? s->bat_power_w : s->power_w;
+        double pw = (s->otg_power_w > 0.01) ? s->otg_power_w : s->power_w;
         snprintf(vals[1], sizeof(vals[1]), "反向输出 %.2f W", pw);
     } else if (pkind == 1 || pkind == 2) {
         double pw = (s->usb_power_w > 0.01) ? s->usb_power_w : s->power_w;

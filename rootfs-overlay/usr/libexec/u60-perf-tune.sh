@@ -158,19 +158,11 @@ tune_runtime() {
 				[ -w "$c/state1/disable" ] && { echo 1 > "$c/state1/disable"; } 2>/dev/null || :
 				[ -w "$c/state2/disable" ] && { echo 1 > "$c/state2/disable"; } 2>/dev/null || :
 			done
-			[ -w /sys/module/pcie_aspm/parameters/policy ] && { echo performance > /sys/module/pcie_aspm/parameters/policy; } 2>/dev/null || :
-			for af in /sys/bus/pci/devices/0000:01:00.0/link/*aspm*; do
-				[ -w "$af" ] && { echo 0 > "$af"; } 2>/dev/null || :
-			done
 		else
 			{ echo 691200 > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq; } 2>/dev/null || :
 			for c in /sys/devices/system/cpu/cpu[0-3]/cpuidle; do
 				[ -w "$c/state1/disable" ] && { echo 0 > "$c/state1/disable"; } 2>/dev/null || :
 				[ -w "$c/state2/disable" ] && { echo 0 > "$c/state2/disable"; } 2>/dev/null || :
-			done
-			[ -w /sys/module/pcie_aspm/parameters/policy ] && { echo powersupersave > /sys/module/pcie_aspm/parameters/policy; } 2>/dev/null || :
-			for af in /sys/bus/pci/devices/0000:01:00.0/link/*aspm*; do
-				[ -w "$af" ] && { echo 1 > "$af"; } 2>/dev/null || :
 			done
 		fi
 		[ -w /sys/devices/system/cpu/cpufreq/policy0/schedutil/up_rate_limit_us ] && \
@@ -279,13 +271,23 @@ tune_runtime() {
 		tqi=0
 		for txq in /sys/class/net/$dev/queues/tx-*; do
 			[ -f "$txq/xps_cpus" ] || continue
-			case $((tqi % 4)) in
-				0) xmask=1 ;;
-				1) xmask=2 ;;
-				2) xmask=4 ;;
-				*) xmask=8 ;;
+			case "$dev" in
+				rmnet_ipa0|rmnet_data0)
+					# CRITICAL: ipa3_wwan_select_queue() uses skb->queue_mapping directly and ONLY tx-0
+					# has a configured IPA consumer pipe; setting XPS on tx-1..tx-N causes pipe 2 errors
+					# and NETDEV WATCHDOG transmit queue 1 timeouts!
+					echo 0 > "$txq/xps_cpus" 2>/dev/null || :
+					;;
+				*)
+					case $((tqi % 4)) in
+						0) xmask=1 ;;
+						1) xmask=2 ;;
+						2) xmask=4 ;;
+						*) xmask=8 ;;
+					esac
+					echo "$xmask" > "$txq/xps_cpus" 2>/dev/null || :
+					;;
 			esac
-			echo "$xmask" > "$txq/xps_cpus" 2>/dev/null || :
 			tqi=$((tqi + 1))
 		done
 	done
