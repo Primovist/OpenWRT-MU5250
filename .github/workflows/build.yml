@@ -63,9 +63,13 @@ jobs:
         id: downloads
         with:
           path: build/cache/dl
-          key: openwrt-dl-v1-${{ runner.arch }}-${{ hashFiles('configs/u60-b31-stage5.config', 'scripts/build-from-source.sh') }}
+          key: openwrt-dl-v2-${{ runner.arch }}-${{ hashFiles('configs/u60-b31-stage5.config', 'scripts/build-from-source.sh') }}
           restore-keys: |
-            openwrt-dl-v1-${{ runner.arch }}-
+            openwrt-dl-v2-${{ runner.arch }}-
+      - name: Download preflight (FreeType)
+        run: |
+          export DL_DIR="$GITHUB_WORKSPACE/build/cache/dl"
+          bash scripts/build-from-source.sh --download-only
       - name: Build
         run: |
           set -o pipefail
