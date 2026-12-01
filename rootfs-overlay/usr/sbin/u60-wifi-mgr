@@ -991,6 +991,27 @@ function get_live_status() {
 	else if (index(udc_spd, 'full-speed') >= 0)  usb_mbps = 12;
 
 	let usb_ports = {};
+	let usb_if_proto = {};
+	let f1_lnk = fs.readlink('/sys/kernel/config/usb_gadget/g1/configs/c.1/f1') || '';
+	let active_usb_proto = 'USB-CDC-NCM';
+	if (index(f1_lnk, 'rndis') >= 0) active_usb_proto = 'USB-RNDIS';
+	else if (index(f1_lnk, 'ecm') >= 0) active_usb_proto = 'USB-CDC-ECM';
+	else if (index(f1_lnk, 'ncm') >= 0) active_usb_proto = 'USB-CDC-NCM';
+	for (let fn_entry in [
+		['ncm.0', 'USB-CDC-NCM'],
+		['ecm.ecm', 'USB-CDC-ECM'],
+		['rndis.rndis', 'USB-RNDIS']
+	]) {
+		let fn_if = trim(fs.readfile(`/sys/kernel/config/usb_gadget/g1/functions/${fn_entry[0]}/ifname`) || '');
+		if (fn_if != '' && index(fn_if, '(') < 0 && index(fn_if, ' ') < 0)
+			usb_if_proto[fn_if] = fn_entry[1];
+	}
+	let resolve_usb_proto = function(ifname) {
+		if (ifname == 'ncm0') return 'USB-CDC-NCM';
+		if (ifname == 'ecm0') return 'USB-CDC-ECM';
+		if (ifname == 'rndis0') return 'USB-RNDIS';
+		return usb_if_proto[ifname || ''] || active_usb_proto;
+	};
 	let any_usb_carrier = false;
 	const USB_PEER_CACHE = '/tmp/u60-usb-peer.json';
 	for (let uif in ['ecm0', 'rndis0', 'usb0', 'usb1', 'usb2', 'usb3', 'ncm0']) {
@@ -1046,13 +1067,15 @@ function get_live_status() {
 			if (!mac || wifi_macs[mac] || seen_wired[mac]) return;
 			seen_wired[mac] = true;
 			let ls = leases[mac] || {};
+			let uproto = resolve_usb_proto(iface);
 			let item = {
 				mac,
 				iface,
-				band: '有线',
+				band: uproto,
+				usb_proto: uproto,
 				wired: true,
 				ip: ip_hint || ls.ip || '',
-				hostname: ls.hostname || 'USB 有线设备',
+				hostname: ls.hostname || (uproto + ' 终端'),
 				signal_dbm: 0,
 				tx_mbps: usb_mbps,
 				rx_mbps: usb_mbps,
@@ -1107,13 +1130,16 @@ function get_live_status() {
 				let cp = json(cached_raw);
 				if (cp && cp.mac && !wifi_macs[cp.mac]) {
 					let ls = leases[cp.mac] || {};
+					let c_if = cp.iface || 'usb0';
+					let uproto = resolve_usb_proto(c_if);
 					push(clients, {
 						mac: cp.mac,
-						iface: cp.iface || 'usb0',
-						band: '有线',
+						iface: c_if,
+						band: uproto,
+						usb_proto: uproto,
 						wired: true,
 						ip: ls.ip || cp.ip || '',
-						hostname: ls.hostname || cp.hostname || 'USB 有线设备',
+						hostname: ls.hostname || cp.hostname || (uproto + ' 终端'),
 						signal_dbm: 0,
 						tx_mbps: usb_mbps,
 						rx_mbps: usb_mbps,
@@ -1159,6 +1185,7 @@ function get_live_status() {
 		prefer_pair: cfg.prefer_pair,
 		idle_off_min: cfg.idle_off_min,
 		idle_sleeping: cfg.idle_sleeping,
+		usb_protocol: active_usb_proto,
 		repeater: get_repeater_live(cfg),
 		radios: cfg.radios,
 		clients

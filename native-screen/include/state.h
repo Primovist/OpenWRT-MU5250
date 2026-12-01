@@ -56,7 +56,7 @@ typedef struct {
     char hostname[32];
     char ip[20];
     char mac[20];
-    char band[12];
+    char band[24];
     int  wired;
     int  signal_dbm;
     int  tx_mbps;

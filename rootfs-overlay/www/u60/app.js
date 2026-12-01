@@ -853,6 +853,7 @@
     if (r2.active) wfTags.push('2.4G');
     if (r5.active) wfTags.push('5G');
     if (r6.active) wfTags.push('6G·320MHz');
+    const wiredCli = (wf.clients || []).find(c => c && c.wired);
 
     const caChips = (m.carriers || []).map((c, idx) =>
       `<span class="badge ${idx === 0 ? 'b-purp' : 'b-blue'}">${idx === 0 ? 'PCC' : 'SCC' + idx} ${esc(c.band)} (${c.bandwidth_mhz || '--'} MHz · ${c.arfcn})</span>`
@@ -936,7 +937,7 @@
           <div class="mini-stat">
             <div class="mini-lbl">Wi-Fi 7</div>
             <div class="mini-val" style="font-size:14px;">${wfTags.length ? wfTags.join(' + ') : '已关闭'}</div>
-            <div class="muted">终端 ${(wf.clients || []).length} 台 · ${esc(wf.country_code || 'US')}</div>
+            <div class="muted">终端 ${(wf.clients || []).length} 台 · ${esc(wiredCli ? (wiredCli.band || wf.usb_protocol || 'USB-CDC-NCM') : (wf.country_code || 'US'))}</div>
           </div>
           <div class="mini-stat">
             <div class="mini-lbl">OpenClash</div>
@@ -1362,6 +1363,31 @@
       ${bandBlock('6g', '6 GHz 频段', (r6.live && r6.live.width_mhz ? r6.live.width_mhz + ' MHz' : '6 GHz'), r6, [37, 5, 21, 53, 69, 101, 133, 165], [['EHT320', '320 MHz (双频 160 MHz)'], ['EHT160', '160 MHz'], ['EHT80', '80 MHz']])}
 
       <button class="btn-primary full" id="wf-apply-btn">保存并应用无线设置</button>
+
+      <section class="card" style="margin-top:12px;">
+        <div class="row-between" style="margin-bottom:8px;">
+          <b style="font-size:15px;">当前已连接终端 (${(wf.clients || []).length} 台)</b>
+          ${wf.usb_protocol ? `<span class="badge b-blue">${esc(wf.usb_protocol)}</span>` : ''}
+        </div>
+        ${(wf.clients || []).length === 0
+          ? `<div class="muted">暂无有线或无线终端接入</div>`
+          : (wf.clients || []).map(c => {
+              const bLbl = c.wired ? ((c.band && c.band !== '有线') ? c.band : (c.usb_proto || wf.usb_protocol || 'USB-CDC-NCM')) : (c.band || 'Wi-Fi');
+              const rLbl = c.wired
+                ? (c.rate_mbps >= 1000 ? ('USB ' + (c.rate_mbps / 1000) + ' Gbps') : ('USB ' + (c.rate_mbps || 480) + ' Mbps'))
+                : ((c.signal_dbm != null ? c.signal_dbm + ' dBm · ' : '') + (c.tx_mbps || 0) + ' Mbps');
+              return `<div class="row-between" style="padding:8px 0;border-top:1px solid rgba(148,163,184,0.12);">
+                <div>
+                  <div style="font-weight:700;font-size:13.5px;">${esc(c.hostname || (c.wired ? (bLbl + ' 终端') : '无线终端'))}</div>
+                  <div class="muted" style="font-size:12px;">${esc(c.ip || '--')} · <span style="font-family:monospace;">${esc(c.mac || '--')}</span></div>
+                </div>
+                <div style="text-align:right;">
+                  <span class="badge ${c.wired ? 'b-blue' : 'b-green'}">${esc(bLbl)}</span>
+                  <div class="muted" style="font-size:11.5px;margin-top:3px;">${esc(rLbl)}</div>
+                </div>
+              </div>`;
+            }).join('')}
+      </section>
     `;
 
     const repOn = !!(wf.repeater && wf.repeater.enabled && wf.repeater.ssid);
