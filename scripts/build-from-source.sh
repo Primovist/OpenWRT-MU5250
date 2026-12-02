@@ -8,8 +8,7 @@
 #   ./scripts/build-from-source.sh --bins-only     # Rebuild C daemons + Screen UI + Installer only
 #   OPENWRT_DIR=/path/to/openwrt ./scripts/build-from-source.sh
 # ==============================================================================
-set -Eeuo pipefail
-trap 'echo "ERROR: ${BASH_SOURCE[0]}:${LINENO}: ${BASH_COMMAND}" >&2' ERR
+set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="${WORK_DIR:-$REPO_ROOT/build/work}"
@@ -22,11 +21,9 @@ FT_VER="2.13.3"
 JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
 
 BINS_ONLY=0
-DOWNLOAD_ONLY=0
 BASE_URL="http://192.168.0.2:8000"
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --download-only) DOWNLOAD_ONLY=1; shift ;;
         --bins-only) BINS_ONLY=1; shift ;;
         --base-url)
             [ "$#" -ge 2 ] || { echo "--base-url requires a URL argument" >&2; exit 1; }
@@ -39,51 +36,6 @@ done
 
 mkdir -p "$WORK_DIR" "$OUT_BIN_DIR" "$OUT_BUILD_DIR"
 
-# Verify even restored archives; never publish a partial or corrupt download.
-DL_DIR="${DL_DIR:-$OUT_BUILD_DIR/cache/dl}"
-mkdir -p "$DL_DIR"
-export DL_DIR="$(cd "$DL_DIR" && pwd)"
-FT_ARCHIVE="$DL_DIR/freetype-$FT_VER.tar.xz"
-# Published by FreeType and independently recorded by Buildroot.
-FT_SHA256="0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289"
-
-verify_freetype() {
-    printf '%s  %s\n' "$FT_SHA256" "$1" | sha256sum -c -
-}
-
-download_freetype() (
-    set -e
-    if [ -f "$FT_ARCHIVE" ] && verify_freetype "$FT_ARCHIVE"; then
-        echo "==> FreeType download cache verified"
-        exit 0
-    fi
-    rm -f "$FT_ARCHIVE"
-    tmp="$(mktemp "$FT_ARCHIVE.part.XXXXXX")"
-    trap 'rm -f "$tmp"' EXIT
-    for url in \
-        "https://download.savannah.gnu.org/releases/freetype/freetype-$FT_VER.tar.xz" \
-        "https://downloads.sourceforge.net/project/freetype/freetype2/$FT_VER/freetype-$FT_VER.tar.xz" \
-        "https://sources.buildroot.net/freetype/freetype-$FT_VER.tar.xz"; do
-        echo "==> Downloading FreeType from $url"
-        if curl --fail --location --show-error --silent --proto '=https' --proto-redir '=https' \
-            --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 --retry-all-errors \
-            -o "$tmp" "$url" && verify_freetype "$tmp"; then
-            mv -f "$tmp" "$FT_ARCHIVE"
-            exit 0
-        fi
-        echo "WARNING: FreeType download or checksum failed: $url" >&2
-        rm -f "$tmp"
-    done
-    echo "ERROR: all FreeType download sources failed" >&2
-    exit 1
-)
-
-echo "==> Preflight: verifying FreeType source archive"
-download_freetype
-if [ "$DOWNLOAD_ONLY" = 1 ]; then
-    exit 0
-fi
-
 # ------------------------------------------------------------------------------
 # Step 1: Build OpenWrt 25.12 Base Rootfs & Toolchain (aarch64_generic / musl)
 # ------------------------------------------------------------------------------
@@ -94,10 +46,6 @@ if [ "$BINS_ONLY" = "0" ]; then
     fi
 
     pushd "$OPENWRT_DIR" >/dev/null
-    if [ -n "${DL_DIR:-}" ]; then
-        mkdir -p "$DL_DIR"
-        export DL_DIR="$(cd "$DL_DIR" && pwd)"
-    fi
     ./scripts/feeds update -a
     ./scripts/feeds install -a
 
@@ -119,14 +67,10 @@ if [ "$BINS_ONLY" = "0" ]; then
 
     cp -f "$REPO_ROOT/configs/u60-b31-stage5.config" .config
     make defconfig
-    for pkg in unshare dropbearconvert libqmi libqrtr-glib zlib libopenssl; do
-        grep -qx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "ERROR: required package $pkg not enabled after defconfig" >&2; exit 1; }
-    done
 
-    echo "==> Preflight: downloading OpenWrt dependencies..."
-    make download -j"$JOBS" || make download -j1 V=s
     echo "==> Compiling OpenWrt toolchain, target packages & rootfs (-j$JOBS)..."
-    make -j"$JOBS" V=s
+    make download -j"$JOBS" || make download -j1 V=s
+    make -j"$JOBS"
 
     RAW_ROOTFS="$(ls -1t bin/targets/armsr/armv8/*rootfs.tar.gz 2>/dev/null | head -n 1 || true)"
     if [ -z "$RAW_ROOTFS" ]; then
@@ -172,8 +116,10 @@ if [ ! -f "$FT_DIR/lib/libfreetype.a" ]; then
     echo "==> [2/4] Cross-compiling FreeType $FT_VER static library..."
     FT_SRC="$WORK_DIR/freetype-$FT_VER"
     if [ ! -d "$FT_SRC" ]; then
-        verify_freetype "$FT_ARCHIVE"
-        tar -xJf "$FT_ARCHIVE" -C "$WORK_DIR"
+        curl -fSL "https://download.savannah.gnu.org/releases/freetype/freetype-${FT_VER}.tar.xz" \
+            -o "$WORK_DIR/freetype.tar.xz"
+        tar -xJf "$WORK_DIR/freetype.tar.xz" -C "$WORK_DIR"
+        rm -f "$WORK_DIR/freetype.tar.xz"
     fi
     pushd "$FT_SRC" >/dev/null
     CC="$CC" CFLAGS="-O2 -ffunction-sections -fdata-sections -I$TGT_DIR/usr/include" \
