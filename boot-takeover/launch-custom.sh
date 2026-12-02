@@ -22,6 +22,19 @@ klog() {
 	printf '[u60-takeover] %s\n' "$*" > /dev/kmsg 2>/dev/null || :
 }
 
+if [ -f "$STATE_DIR/cleanup_old_rootfs" ]; then
+	_old_rf="$(cat "$STATE_DIR/cleanup_old_rootfs" 2>/dev/null || :)"
+	_cur_rf="$(readlink "$CUSTOM_BASE/current" 2>/dev/null || :)"
+	case "$_old_rf" in
+		"$CUSTOM_BASE/versions/"*)
+			if [ "$_old_rf" != "$_cur_rf" ] && [ -d "$_old_rf" ]; then
+				rm -rf "$_old_rf" 2>/dev/null || :
+			fi
+			;;
+	esac
+	rm -f "$STATE_DIR/cleanup_old_rootfs" 2>/dev/null || :
+fi
+
 stop_bootsplash() {
 	if [ -f /tmp/.u60-bootsplash.pid ]; then
 		_bspid="$(cat /tmp/.u60-bootsplash.pid 2>/dev/null || :)"
@@ -232,6 +245,7 @@ if [ -f /sys/class/android_usb/android0/usb_op ] && [ ! -f /tmp/u60-allow-diag-u
 fi
 
 ensure_openwrt_usb_gadget() {
+	[ -d /sys/kernel/config/usb_gadget/g1/functions ] && mkdir -p /sys/kernel/config/usb_gadget/g1/functions/ncm.0 2>/dev/null || :
 	_f1_tgt="$(readlink /sys/kernel/config/usb_gadget/g1/configs/c.1/f1 2>/dev/null || :)"
 	_udc_cur="$(cat /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null || :)"
 	_need_usb=0
@@ -241,12 +255,9 @@ ensure_openwrt_usb_gadget() {
 	elif [ -f "$STATE_DIR/usb_force_ecm" ]; then
 		case "$_f1_tgt" in *ecm.ecm*) [ -z "$_udc_cur" ] && _need_usb=1 ;; *) _need_usb=1 ;; esac
 		_want_vid="0x19d2"; _want_pid="0x1405"; _want_fn="ecm"
-	elif [ -d /sys/kernel/config/usb_gadget/g1/functions/ncm.0 ]; then
-		case "$_f1_tgt" in *ncm.0*) [ -z "$_udc_cur" ] && _need_usb=1 ;; *) _need_usb=1 ;; esac
-		_want_vid="0x19d2"; _want_pid="0x1408"; _want_fn="ncm"
 	else
-		case "$_f1_tgt" in *ecm.ecm*|*rndis.rndis*) [ -z "$_udc_cur" ] && _need_usb=1 ;; *) _need_usb=1 ;; esac
-		_want_vid="0x19d2"; _want_pid="0x1405"; _want_fn="ecm"
+		case "$_f1_tgt" in *ncm.0*|*ecm.ecm*|*rndis.rndis*) [ -z "$_udc_cur" ] && _need_usb=1 ;; *) _need_usb=1 ;; esac
+		_want_vid="0x19d2"; _want_pid="0x1408"; _want_fn="ncm"
 	fi
 
 	if [ "$_need_usb" = "1" ] && [ ! -f /tmp/u60-allow-diag-usb ]; then

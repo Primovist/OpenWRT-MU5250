@@ -162,10 +162,10 @@ REQUIRED_BINS = {
     "usr/libexec/u60-qmi-diag": BIN_DIR / "u60-qmi-diag",
     "usr/libexec/u60-voiced": BIN_DIR / "u60-voiced",
     "usr/bin/unshare": BIN_DIR / "unshare",
-    "usr/bin/dropbearconvert": BIN_DIR / "dropbearconvert",
 }
 
 OPTIONAL_BINS = {
+    "usr/bin/dropbearconvert": BIN_DIR / "dropbearconvert",
     "usr/bin/mihomo": BIN_DIR / "mihomo",
 }
 
@@ -356,7 +356,15 @@ def main():
                 else:
                     dst.addfile(mc)
 
-            extra_dirs = overlay_dirs | {"usr/libexec"}
+            extra_dirs = overlay_dirs | {
+                "usr/libexec",
+                "etc/hostapd",
+                "etc/mihomo",
+                "etc/openclash",
+                "etc/openclash/core",
+                "etc/openclash/config",
+                "etc/openclash/rules",
+            }
             for d in sorted(extra_dirs):
                 if d not in seen_rootfs_dirs:
                     add_dir(dst, f"rootfs/{d}")
