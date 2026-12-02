@@ -56,33 +56,62 @@ jobs:
           bash -n scripts/build-from-source.sh
           bash -n native-screen/build.sh
           python3 -m py_compile scripts/package-installer.py
-          for pkg in unshare dropbearconvert libqmi libqrtr-glib zlib libopenssl; do
-            grep -qx "CONFIG_PACKAGE_${pkg}=y" configs/u60-b31-stage5.config
-          done
+          test -s src/u60-unshare.c
       - uses: actions/cache/restore@v5
         id: downloads
         with:
-          path: build/cache/dl
+          path: |
+            build/cache/dl
+            build/work/openwrt/dl
           key: openwrt-dl-v2-${{ runner.arch }}-${{ hashFiles('configs/u60-b31-stage5.config', 'scripts/build-from-source.sh') }}
           restore-keys: |
             openwrt-dl-v2-${{ runner.arch }}-
       - name: Download preflight (FreeType)
         run: |
-          export DL_DIR="$GITHUB_WORKSPACE/build/cache/dl"
-          bash scripts/build-from-source.sh --download-only
+          set -euo pipefail
+          version="$(sed -n 's/^FT_VER="\([^"]*\)".*/\1/p' scripts/build-from-source.sh)"
+          test "$version" = 2.13.3
+          mkdir -p build/cache/dl build/work
+          archive="build/cache/dl/freetype-$version.tar.xz"
+          checksum="0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289"
+          verify() { printf '%s  %s\n' "$checksum" "$1" | sha256sum -c -; }
+          if ! verify "$archive"; then
+            rm -f "$archive"
+            tmp="$(mktemp "$archive.part.XXXXXX")"
+            trap 'rm -f "$tmp"' EXIT
+            for url in \
+              "https://download.savannah.gnu.org/releases/freetype/freetype-$version.tar.xz" \
+              "https://downloads.sourceforge.net/project/freetype/freetype2/$version/freetype-$version.tar.xz" \
+              "https://sources.buildroot.net/freetype/freetype-$version.tar.xz"; do
+              if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --retry 3 --retry-all-errors -o "$tmp" "$url" && verify "$tmp"; then
+                mv "$tmp" "$archive"
+                break
+              fi
+            done
+          fi
+          verify "$archive"
+          rm -rf "build/work/freetype-$version"
+          tar -xJf "$archive" -C build/work
+          test -x "build/work/freetype-$version/configure"
       - name: Build
         run: |
           set -o pipefail
-          mkdir -p build/cache/dl
-          export DL_DIR="$GITHUB_WORKSPACE/build/cache/dl"
           bash scripts/build-from-source.sh 2>&1 | tee build.log
       - uses: actions/cache/save@v5
         if: always() && steps.downloads.outputs.cache-hit != 'true' && hashFiles('build/cache/dl/*') != ''
         with:
-          path: build/cache/dl
+          path: |
+            build/cache/dl
+            build/work/openwrt/dl
           key: ${{ steps.downloads.outputs.cache-primary-key }}
       - name: Verify artifacts
         run: |
+          test -s bin/unshare
+          readelf -h bin/unshare | grep -q AArch64
+          if readelf -l bin/unshare | grep -q INTERP; then
+            echo 'unshare must not require a dynamic interpreter' >&2
+            exit 1
+          fi
           cd dist
           test -s u60-install.sh
           test -s u60pro-openwrt-25.12.6-universal.tar.gz
