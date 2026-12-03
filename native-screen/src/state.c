@@ -1,6 +1,6 @@
 /*
  * state.c - Non-blocking OpenWrt 25.12.6 Native Telemetry & Action Controller
- * SPDX-License-Identifier: MIT
+ * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "state.h"
 #include "gfx.h"

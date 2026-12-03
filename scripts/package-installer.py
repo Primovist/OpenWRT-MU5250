@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 Portable, zero-dependency packager for ZTE U60 Pro (MU5250) OpenWrt 25.12.6.
 Assembles `dist/u60pro-openwrt-25.12.6-universal.tar.gz` and `dist/u60-install.sh`

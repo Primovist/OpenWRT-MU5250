@@ -1,5 +1,5 @@
 #!/usr/bin/ucode
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // u60-modemd: Unified Low-Overhead Telemetry & SMS Daemon for ZTE U60 Pro (SDX75 / B31)
 //             Atomically publishes /tmp/u60-state.json every 2 seconds for LuCI, iPhone WebApp & LCD UI.
 

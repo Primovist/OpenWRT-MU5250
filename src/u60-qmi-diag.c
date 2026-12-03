@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * u60-qmi-diag.c - Native Qualcomm QMI/DIAG/QSH hardware bridge for ZTE U60 Pro (SDX75 / B31)
  *

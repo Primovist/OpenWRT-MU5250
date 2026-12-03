@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # ==============================================================================
 # End-to-End Source Build Script for ZTE U60 Pro (MU5250) Custom OpenWrt 25.12.6
 #

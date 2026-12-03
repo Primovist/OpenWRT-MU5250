@@ -1,5 +1,5 @@
 #!/usr/bin/ucode
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // u60-wifi-mgr: Tri-Band Wi-Fi 7 (2.4G / 5G / 6G 320MHz EHT) + Country Code + TX Power Manager
 //               for ZTE U60 Pro (Qualcomm FastConnect 7800 / WCN7851 Dual-MAC)
 

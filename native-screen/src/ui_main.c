@@ -1,7 +1,7 @@
 /*
  * ui_main.c - 60 FPS Pure Native Frosted-Glass Touchscreen UI for ZTE U60 Pro (OpenWrt 25.12.6)
  *             FreeType Vector Typography + Starry Earth Horizon + 5 Main Pages + 11 Subpages
- * SPDX-License-Identifier: MIT
+ * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "gfx.h"
 #include "state.h"

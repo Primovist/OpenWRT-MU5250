@@ -56,6 +56,7 @@
 | `configs/` | OpenWrt `25.12` (`armsr/armv8` `aarch64_generic` musl) 构建配置文件 |
 | `rootfs-overlay/` | LuCI 扩展视图（`luci-app-u60`）、移动端 WebApp（`/www/u60/`）、`u60-modemd` / `u60-ctl` / `u60-wifi-mgr` / `u60-bark` 等系统服务脚本 |
 | `scripts/` | 全自动源码构建脚本 `build-from-source.sh` 与通用安装包打包器 `package-installer.py` |
+| `LICENSE` | GNU General Public License v3.0 开源许可证全文 |
 
 ---
 
@@ -135,4 +136,4 @@ cd OpenWRT-MU5250
 
 ## 六、开源协议与免责声明
 
-本项目源码基于 **[GPL-2.0-or-later](./LICENSE)** 协议开源，仅供无线通信与嵌入式 Linux 技术学习研究使用。请严格遵守所在地法律法规使用无线电与通信设备，使用者需自行承担编译、修改与运行本项目所产生的一切风险。
+本项目基于 **[GNU General Public License v3.0 (GPL-3.0-or-later)](./LICENSE)** 协议开源（仓库内引用的第三方开源组件如 LuCI 模板与 `qrcodegen` 保留其各自兼容的 Apache-2.0 / MIT 许可声明）。本项目仅供无线通信与嵌入式 Linux 技术学习研究使用；请严格遵守所在地法律法规使用无线电与通信设备，使用者需自行承担编译、修改与运行本项目所产生的一切风险。

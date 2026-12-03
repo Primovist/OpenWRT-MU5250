@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * u60-unshare.c - Self-contained static namespace launcher for ZTE U60 Pro (MU5250)
  *

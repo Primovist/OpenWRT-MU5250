@@ -1,6 +1,6 @@
 /*
  * state.h - Non-blocking OpenWrt 25.12.6 Native Telemetry & Action Controller for U60 Pro Screen UI
- * SPDX-License-Identifier: MIT
+ * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #ifndef U60_NATIVE_STATE_H
 #define U60_NATIVE_STATE_H

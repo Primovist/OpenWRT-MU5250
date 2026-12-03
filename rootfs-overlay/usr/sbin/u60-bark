@@ -1,5 +1,5 @@
 #!/usr/bin/ucode
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // u60-bark: Multi-Channel Incoming SMS & Call Push Forwarder for ZTE U60 Pro (OpenWrt 25.12.6)
 // Channels: Enterprise WeChat (WeCom), Telegram Bot (TG), Custom Webhook / DingTalk / Feishu (curl), & iOS Bark
 
