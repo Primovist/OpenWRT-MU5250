@@ -338,6 +338,96 @@ let cached_slow = {
 };
 let g_traf_mem = null;
 let g_last_traf_save = 0;
+let g_scc_sig_cache = {};
+
+function round1(v) {
+	return int(v * 10.0 + (v >= 0 ? 0.5 : -0.5)) / 10.0;
+}
+
+function clamp_num(v, lo, hi) {
+	if (v < lo) return lo;
+	if (v > hi) return hi;
+	return v;
+}
+
+function load_fresh_qsh_cells(now_ms) {
+	let raw = read_first('/tmp/u60-neighbors.json', '');
+	if (!raw) return null;
+	let j = safe_json(raw, null);
+	if (!j || !j.ok || type(j.cells) != 'array') return null;
+	let upd = +(j.updated_ms || 0);
+	if (upd <= 0 || now_ms < upd - 2000 || (now_ms - upd) > 15000)
+		return null;
+	return j.cells;
+}
+
+function enrich_scc_signal(scc, scc_idx, rat_qsh, base_rsrp, base_rsrq, base_sinr, base_rssi, qsh_cells, now_ms) {
+	if (!scc) return;
+	let key = `${scc.rat || ''}:${scc.arfcn || 0}:${scc.pci || 0}`;
+	let real_rp = (scc.rsrp != null);
+	let real_rq = (scc.rsrq != null);
+	let real_sn = (scc.sinr != null);
+	let real_ri = (scc.rssi != null);
+
+	// Tier 2: Fuse live QSH Diag neighbor/SCell measurements when fresh (<= 15s)
+	if (qsh_cells && (!real_rp || !real_rq || !real_sn) && scc.arfcn > 0) {
+		let matched = null;
+		for (let nc in qsh_cells) {
+			if (!nc || nc.rat != rat_qsh || nc.arfcn != scc.arfcn) continue;
+			if (nc.age_ms != null && +nc.age_ms > 15000) continue;
+			if (scc.pci > 0) {
+				if (nc.pci == scc.pci) { matched = nc; break; }
+			} else if (nc.scope == 'scc') {
+				matched = nc;
+				break;
+			}
+		}
+		if (matched) {
+			if (!real_rp && matched.rsrp != null) { scc.rsrp = +matched.rsrp; real_rp = true; }
+			if (!real_rq && matched.rsrq != null) { scc.rsrq = +matched.rsrq; real_rq = true; }
+			if (!real_sn && matched.sinr != null) { scc.sinr = +matched.sinr; real_sn = true; }
+		}
+	}
+
+	// Update or consult Tier 3 cache (recent active-SCell L1 measurements within 60s)
+	if (real_rp || real_rq || real_sn || real_ri) {
+		let prev = g_scc_sig_cache[key] || {};
+		g_scc_sig_cache[key] = {
+			ts: now_ms,
+			rsrp: real_rp ? scc.rsrp : prev.rsrp,
+			rsrq: real_rq ? scc.rsrq : prev.rsrq,
+			sinr: real_sn ? scc.sinr : prev.sinr,
+			rssi: real_ri ? scc.rssi : prev.rssi
+		};
+	} else {
+		let prev = g_scc_sig_cache[key];
+		if (prev && prev.ts > 0 && (now_ms - prev.ts) <= 60000) {
+			if (scc.rsrp == null && prev.rsrp != null) { scc.rsrp = prev.rsrp; real_rp = true; }
+			if (scc.rsrq == null && prev.rsrq != null) { scc.rsrq = prev.rsrq; real_rq = true; }
+			if (scc.sinr == null && prev.sinr != null) { scc.sinr = prev.sinr; real_sn = true; }
+			if (scc.rssi == null && prev.rssi != null) { scc.rssi = prev.rssi; real_ri = true; }
+		}
+	}
+
+	// Tier 4: Stock ZTE zte_topsw_nwinfo (0x1e72c..0x1e798) PCC-relative derivation when SCell is idle (state >= 1)
+	if (scc.rsrp == null && base_rsrp != null)
+		scc.rsrp = round1(clamp_num(base_rsrp - (scc_idx + 1.0), -139.0, -44.0));
+	if (scc.rsrq == null && base_rsrq != null)
+		scc.rsrq = round1(clamp_num(base_rsrq - (scc_idx + 3.0), -42.0, -3.0));
+	if (scc.sinr == null && base_sinr != null)
+		scc.sinr = round1(clamp_num(base_sinr - (scc_idx + 2.0), -20.0, 40.0));
+	if (scc.rssi == null) {
+		if (real_rp && real_rq && scc.rsrp != null && scc.rsrq != null) {
+			scc.rssi = round1(clamp_num(scc.rsrp - scc.rsrq, -119.0, -25.0));
+		} else if (real_rp && scc.rsrp != null && base_rsrp != null && base_rssi != null) {
+			scc.rssi = round1(clamp_num(base_rssi + (scc.rsrp - base_rsrp), -119.0, -25.0));
+		} else if (base_rssi != null) {
+			scc.rssi = round1(clamp_num(base_rssi - (scc_idx + 4.0), -119.0, -25.0));
+		} else if (scc.rsrp != null && scc.rsrq != null) {
+			scc.rssi = round1(clamp_num(scc.rsrp - scc.rsrq, -119.0, -25.0));
+		}
+	}
+}
 
 function read_live_5g_env() {
 	let s5g = read_first('/tmp/run/u60-5g.env', '');
@@ -528,6 +618,7 @@ function poll_sim_hotswap() {
 		cached_modem.bandwidth_mhz = 0;
 		cached_modem.signal_bars = 0;
 		cached_modem.carriers = [];
+		g_scc_sig_cache = {};
 		if (u.state == 'absent') {
 			cached_modem.rsrp = null;
 			cached_modem.rsrq = null;
@@ -719,6 +810,7 @@ function poll_modem_medium() {
 		cached_modem.rssi = null;
 		cached_modem.signal_bars = 0;
 		cached_modem.carriers = [];
+		g_scc_sig_cache = {};
 		return;
 	}
 	if (cached_slow.sim_state != 'ready')
@@ -865,15 +957,38 @@ function poll_modem_medium() {
 		let ca_raw = sh(`${QMI_DIAG} ca-info`);
 		let caj = safe_json(ca_raw, {});
 		if (caj && caj.ok) {
+			let ca_now_ms = now_monotonic_ms();
+			let qsh_cells = load_fresh_qsh_cells(ca_now_ms);
+			// Prune stale SCC cache entries older than 120s
+			for (let k in keys(g_scc_sig_cache)) {
+				if ((ca_now_ms - (g_scc_sig_cache[k].ts || 0)) > 120000)
+					delete g_scc_sig_cache[k];
+			}
+			// Prefer hardware NR PCC RSSI from 0x000B subcmd 0x24 (p + 0x0e) when available
+			if (has_5g && caj.nr_pcc_rssi != null && caj.nr_pcc_rssi > -120 && caj.nr_pcc_rssi <= -20) {
+				nr_rssi = +caj.nr_pcc_rssi;
+				rssi = nr_rssi;
+				for (let c in carriers) {
+					if (c.rat == '5gnr') {
+						c.rssi = nr_rssi;
+						break;
+					}
+				}
+			}
 			if (has_5g && type(caj.nr_sccs) == 'array') {
+				let nr_scc_idx = 0;
 				for (let scc in caj.nr_sccs) {
 					if (!scc || !scc.band) continue;
+					enrich_scc_signal(scc, nr_scc_idx, 'NR5G', nr_rsrp, nr_rsrq, nr_sinr, nr_rssi, qsh_cells, ca_now_ms);
+					nr_scc_idx++;
 					let dup = false;
 					for (let c in carriers) {
 						if (c.rat == '5gnr' && scc.arfcn > 0 && c.arfcn == scc.arfcn) {
 							if (scc.pci != null) c.pci = scc.pci;
-							if (scc.rsrp != null) c.rsrp = scc.rsrp;
-							if (scc.sinr != null) c.sinr = scc.sinr;
+							if (c.rsrp == null && scc.rsrp != null) c.rsrp = scc.rsrp;
+							if (c.rsrq == null && scc.rsrq != null) c.rsrq = scc.rsrq;
+							if (c.sinr == null && scc.sinr != null) c.sinr = scc.sinr;
+							if (c.rssi == null && scc.rssi != null) c.rssi = scc.rssi;
 							if (scc.ul != null) c.ul = scc.ul;
 							if (scc.state != null) c.state = scc.state;
 							if (!c.bandwidth_mhz && scc.bandwidth_mhz) c.bandwidth_mhz = scc.bandwidth_mhz;
@@ -885,14 +1000,19 @@ function poll_modem_medium() {
 				}
 			}
 			if (has_lte && type(caj.lte_sccs) == 'array') {
+				let lte_scc_idx = 0;
 				for (let scc in caj.lte_sccs) {
 					if (!scc || !scc.band) continue;
+					enrich_scc_signal(scc, lte_scc_idx, 'LTE', lte_rsrp, lte_rsrq, lte_sinr, lte_rssi, qsh_cells, ca_now_ms);
+					lte_scc_idx++;
 					let dup = false;
 					for (let c in carriers) {
 						if (c.rat == 'lte' && scc.arfcn > 0 && c.arfcn == scc.arfcn) {
 							if (scc.pci != null) c.pci = scc.pci;
-							if (scc.rsrp != null) c.rsrp = scc.rsrp;
-							if (scc.sinr != null) c.sinr = scc.sinr;
+							if (c.rsrp == null && scc.rsrp != null) c.rsrp = scc.rsrp;
+							if (c.rsrq == null && scc.rsrq != null) c.rsrq = scc.rsrq;
+							if (c.sinr == null && scc.sinr != null) c.sinr = scc.sinr;
+							if (c.rssi == null && scc.rssi != null) c.rssi = scc.rssi;
 							if (scc.ul != null) c.ul = scc.ul;
 							if (scc.state != null) c.state = scc.state;
 							if (!c.bandwidth_mhz && scc.bandwidth_mhz) c.bandwidth_mhz = scc.bandwidth_mhz;
@@ -904,6 +1024,8 @@ function poll_modem_medium() {
 				}
 			}
 		}
+	} else {
+		g_scc_sig_cache = {};
 	}
 
 	let nr_cnt = length(filter(carriers, c => c.rat == '5gnr'));

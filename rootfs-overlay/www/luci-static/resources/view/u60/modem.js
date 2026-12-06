@@ -210,24 +210,37 @@ return view.extend({
 		var caTbl = E('table', { 'class': 'table' }, [
 			E('tr', { 'class': 'tr table-titles' }, [
 				E('th', { 'class': 'th' }, [ '载波类型' ]),
-				E('th', { 'class': 'th' }, [ '接入制式' ]),
+				E('th', { 'class': 'th' }, [ 'PCI' ]),
 				E('th', { 'class': 'th' }, [ '工作频段' ]),
 				E('th', { 'class': 'th' }, [ '频点 (ARFCN)' ]),
-				E('th', { 'class': 'th' }, [ '信道带宽' ])
+				E('th', { 'class': 'th' }, [ '信道带宽' ]),
+				E('th', { 'class': 'th' }, [ 'RSRP' ]),
+				E('th', { 'class': 'th' }, [ 'RSRQ' ]),
+				E('th', { 'class': 'th' }, [ 'SINR' ]),
+				E('th', { 'class': 'th' }, [ 'RSSI' ])
 			])
 		]);
 		if (carriers.length === 0) {
 			caTbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td', 'colspan': '5' }, [ '当前无活动载波数据' ])
+				E('td', { 'class': 'td', 'colspan': '9' }, [ '当前无活动载波数据' ])
 			]));
 		} else {
+			var fmtSig = function(v, unit) {
+				if (v === null || v === undefined || v === '' || !isFinite(Number(v))) return '--';
+				var n = Math.round(Number(v) * 10) / 10;
+				return (Number.isInteger(n) ? String(n) : n.toFixed(1)) + (unit ? (' ' + unit) : '');
+			};
 			carriers.forEach(function(c, idx) {
 				caTbl.appendChild(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td' }, [ idx === 0 ? 'PCC 主载波' : ('SCC' + idx + ' 辅载波') ]),
-					E('td', { 'class': 'td' }, [ (c.rat || '').toUpperCase() ]),
-					E('td', { 'class': 'td', 'style': 'font-weight:700;' }, [ c.band || '--' ]),
+					E('td', { 'class': 'td', 'style': 'font-weight:600;' }, [ idx === 0 ? 'PCC 主载波' : ('SCC' + (idx - 1) + ' 辅载波') ]),
+					E('td', { 'class': 'td' }, [ (c.pci != null && c.pci !== '') ? String(c.pci) : '--' ]),
+					E('td', { 'class': 'td', 'style': 'font-weight:700;' }, [ (c.band || '--').toUpperCase() ]),
 					E('td', { 'class': 'td' }, [ String(c.arfcn || '--') ]),
-					E('td', { 'class': 'td' }, [ (c.bandwidth_mhz ? c.bandwidth_mhz + ' MHz' : '--') ])
+					E('td', { 'class': 'td' }, [ (c.bandwidth_mhz ? c.bandwidth_mhz + ' MHz' : '--') ]),
+					E('td', { 'class': 'td' }, [ fmtSig(c.rsrp, 'dBm') ]),
+					E('td', { 'class': 'td' }, [ fmtSig(c.rsrq, 'dB') ]),
+					E('td', { 'class': 'td' }, [ fmtSig(c.sinr, 'dB') ]),
+					E('td', { 'class': 'td' }, [ fmtSig(c.rssi, 'dBm') ])
 				]));
 			});
 		}

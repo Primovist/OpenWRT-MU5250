@@ -1013,14 +1013,40 @@
     return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
   }
 
+  function fmtPowerW(val) {
+    if (val === null || val === undefined || val === '') return '-- W';
+    const n = Number(val);
+    return Number.isFinite(n) ? (n.toFixed(1) + ' W') : '-- W';
+  }
+
   function buildCarrierCardData(st) {
     const m = (st && st.modem) || {};
+    const w = (st && st.wan) || {};
     const air = !!(st && st.airplane_mode);
+    const dataOn = !(st && st.data_enabled === false);
     const reg = !air && !!m.registered;
     const ratRaw = String(m.rat || '5G');
     const is4gOnly = !air && /^4G/i.test(ratRaw);
     const title = air ? '载波信息' : (is4gOnly ? '4G 载波信息' : '5G 载波信息');
     const freqTh = is4gOnly ? '信道' : '频点';
+
+    const hasV4 = !air && !!(w.ipv4 && w.ipv4 !== '--' && w.ipv4 !== '0');
+    const hasV6 = !air && !!(w.ipv6 && w.ipv6 !== '--' && w.ipv6 !== '0');
+    let connText = '未连接';
+    let connCls = 'danger';
+    if (hasV4 && hasV6) {
+      connText = 'IPv4/IPv6';
+      connCls = 'success';
+    } else if (hasV4) {
+      connText = 'IPv4';
+      connCls = 'success';
+    } else if (hasV6) {
+      connText = 'IPv6';
+      connCls = 'success';
+    } else if (reg && dataOn) {
+      connText = '连接中';
+      connCls = 'warn';
+    }
 
     const rawList = (!air && Array.isArray(m.carriers)) ? m.carriers.slice() : [];
     // When on 5G NSA (EN-DC), place primary 5G NR leg or primary carrier consistently and fill fallback PCC if needed
@@ -1066,7 +1092,7 @@
       const arfcnNum = c && c.arfcn ? c.arfcn : (isPcc && m.arfcn ? m.arfcn : 0);
       const arfcnVal = arfcnNum ? String(arfcnNum) : '-';
       const bwNum = c && c.bandwidth_mhz ? c.bandwidth_mhz : (isPcc && rawList.length <= 1 && m.bandwidth_mhz ? m.bandwidth_mhz : 0);
-      const bwVal = bwNum ? (bwNum + 'Mhz') : '-';
+      const bwHtml = bwNum ? (esc(String(bwNum)) + 'M<span class="ca-bw-hz">hz</span>') : '-';
 
       const rawRsrp = (c && c.rsrp != null) ? c.rsrp : (isPcc ? m.rsrp : null);
       const rawRsrq = (c && c.rsrq != null) ? c.rsrq : (isPcc ? m.rsrq : null);
@@ -1089,7 +1115,7 @@
           <td>${esc(pciVal)}</td>
           <td>${esc(bandVal)}</td>
           <td>${esc(arfcnVal)}</td>
-          <td>${esc(bwVal)}</td>
+          <td>${bwHtml}</td>
           <td class="sig-val ${cRsrp}">${esc(sRsrp)}</td>
           <td class="sig-val ${cRsrq}">${esc(sRsrq)}</td>
           <td class="sig-val ${cSinr}">${esc(sSinr)}</td>
@@ -1098,7 +1124,7 @@
       `);
     }
 
-    return { title, freqTh, tagText, tagCls, tbodyHtml: rowsHtml.join('') };
+    return { title, freqTh, tagText, tagCls, connText, connCls, tbodyHtml: rowsHtml.join('') };
   }
 
   function renderHome() {
@@ -1162,7 +1188,7 @@
         </div>
       </section>
 
-      <section class="card">
+      <section class="card ca-card">
         <div class="ca-card-hdr">
           <div class="ca-hdr-left">
             <svg viewBox="0 0 24 24" class="ca-hdr-ic" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/><path d="M22 4v16"/></svg>
@@ -1170,22 +1196,33 @@
           </div>
           <div class="ca-hdr-right">
             <span class="ca-tag ${caView.tagCls}" id="hm-ca-tag">${esc(caView.tagText)}</span>
-            <button class="icon-btn" id="hm-refresh-btn">同步基带</button>
+            <span class="ca-tag conn-status ${caView.connCls}" id="hm-ca-conn">${esc(caView.connText)}</span>
           </div>
         </div>
         <div class="ca-table-wrap">
           <table class="u60-ca-table">
+            <colgroup>
+              <col class="col-role">
+              <col class="col-pci">
+              <col class="col-band">
+              <col class="col-freq">
+              <col class="col-bw">
+              <col class="col-rsrp">
+              <col class="col-rsrq">
+              <col class="col-sinr">
+              <col class="col-rssi">
+            </colgroup>
             <thead>
               <tr>
-                <th width="12%"></th>
-                <th width="9%">PCI</th>
-                <th width="11%">频段</th>
-                <th width="16%" id="hm-ca-freq-th">${esc(caView.freqTh)}</th>
-                <th width="12%">带宽</th>
-                <th width="10%">RSRP</th>
-                <th width="10%">RSRQ</th>
-                <th width="10%">SINR</th>
-                <th width="10%">RSSI</th>
+                <th></th>
+                <th>PCI</th>
+                <th>频段</th>
+                <th id="hm-ca-freq-th">${esc(caView.freqTh)}</th>
+                <th>带宽</th>
+                <th>RSRP</th>
+                <th>RSRQ</th>
+                <th>SINR</th>
+                <th>RSSI</th>
               </tr>
             </thead>
             <tbody id="hm-ca-tbody">${caView.tbodyHtml}</tbody>
@@ -1207,23 +1244,13 @@
             <div class="muted" id="hm-oc-sub">${esc((prx.mode || 'rule').toUpperCase())} 模式</div>
           </div>
           <div class="mini-stat">
-            <div class="mini-lbl">电源 / 温度</div>
-            <div class="mini-val" style="font-size:14px;" id="hm-pwr-val">${p.battery_pct ?? '--'}% · ${p.power_w ?? 0} W</div>
-            <div class="muted" id="hm-pwr-sub">${p.temp_cpu_c ?? '--'}°C / 基带 ${p.temp_mdm_c ?? '--'}°C</div>
+            <div class="mini-lbl">功耗 / 温度</div>
+            <div class="mini-val" style="font-size:14px;" id="hm-pwr-val">${fmtPowerW(p.power_w)}</div>
+            <div class="muted pwr-temps" id="hm-pwr-sub"><span id="hm-pwr-mdm">基带 ${p.temp_mdm_c ?? '--'}°C</span><span id="hm-pwr-bat">电池 ${p.temp_bat_c ?? '--'}°C</span></div>
           </div>
         </div>
       </section>
     `;
-
-    const refBtn = document.getElementById('hm-refresh-btn');
-    if (refBtn) {
-      refBtn.onclick = async () => {
-        toast('正在同步基带参数...');
-        await api('refresh_ambr').catch(() => {});
-        await pollStatus(true);
-        toast('基带参数已更新');
-      };
-    }
   }
 
   function patchHomeLive(st) {
@@ -1267,6 +1294,11 @@
       caTagEl.textContent = caView.tagText;
       caTagEl.className = 'ca-tag ' + caView.tagCls;
     }
+    const caConnEl = document.getElementById('hm-ca-conn');
+    if (caConnEl) {
+      caConnEl.textContent = caView.connText;
+      caConnEl.className = 'ca-tag conn-status ' + caView.connCls;
+    }
     const caTbody = document.getElementById('hm-ca-tbody');
     if (caTbody && caTbody.innerHTML !== caView.tbodyHtml) {
       caTbody.innerHTML = caView.tbodyHtml;
@@ -1289,8 +1321,9 @@
       ocValEl.style.color = prx.running ? '#34d399' : '#94a3b8';
     }
     setTxt('hm-oc-sub', ((prx.mode || 'rule').toUpperCase()) + ' 模式');
-    setTxt('hm-pwr-val', (p.battery_pct ?? '--') + '% · ' + (p.power_w ?? 0) + ' W');
-    setTxt('hm-pwr-sub', (p.temp_cpu_c ?? '--') + '°C / 基带 ' + (p.temp_mdm_c ?? '--') + '°C');
+    setTxt('hm-pwr-val', fmtPowerW(p.power_w));
+    setTxt('hm-pwr-mdm', '基带 ' + (p.temp_mdm_c ?? '--') + '°C');
+    setTxt('hm-pwr-bat', '电池 ' + (p.temp_bat_c ?? '--') + '°C');
   }
 
   // ---------- TAB 2: SIGNALING / NEIGHBORS / LOCKS / IMEI ----------

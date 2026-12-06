@@ -653,8 +653,22 @@ static int cmd_ambr(void) {
     return 0;
 }
 
+static void print_json_opt_tenth(int32_t v10, int32_t min10, int32_t max10, bool allow_zero) {
+    if ((!allow_zero && v10 == 0) || v10 <= min10 || v10 > max10)
+        printf("null");
+    else
+        printf("%.1f", v10 / 10.0);
+}
+
+static void print_hex_bytes(const uint8_t *buf, size_t len) {
+    putchar('"');
+    for (size_t i = 0; i < len; i++)
+        printf("%02x", buf[i]);
+    putchar('"');
+}
+
 /* -------------------- 1b. Live 5G NR & 4G LTE Carrier Aggregation (SCCs) -------------------- */
-static int cmd_ca_info(void) {
+static int cmd_ca_info(bool dump_raw) {
     static const int nr_bw_tbl[17] = {
         5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 200, 400
     };
@@ -671,92 +685,159 @@ static int cmd_ca_info(void) {
     }
 
     uint8_t req[0x408];
-    uint8_t resp[0x40c];
+    uint8_t resp_nr[0x40c];
+    uint8_t resp_lte[0x40c];
 
-    /* 1. NR5G CA (msg 0x000B, subcmd 0x24 = 36, 139-byte payload at resp + 0x08) */
+    /* 1. NR5G CA (msg 0x000B, subcmd 0x24 = 36, 139-byte payload at resp + 0x08)
+     * Exact ZTE B31 struct layout (verified against zte_topsw_nwinfo 0x37728 & 0x1e580):
+     *   0x00: uint32_t pcc_band
+     *   0x04: uint32_t pcc_arfcn
+     *   0x08: int16_t  pcc_rsrp10, 0x0a: pcc_rsrq10, 0x0c: pcc_sinr10, 0x0e: pcc_rssi10
+     *   0x10: uint32_t scc_band[5]   (20B)
+     *   0x24: uint32_t scc_arfcn[5]  (20B)
+     *   0x38: int16_t  scc_rsrp10[5] (10B, 0.1 dBm)
+     *   0x42: int16_t  scc_rsrq10[5] (10B, 0.1 dB)
+     *   0x4c: int16_t  scc_sinr10[5] (10B, 0.1 dB)
+     *   0x56: int16_t  scc_rssi10[5] (10B, 0.1 dBm)
+     *   0x60: uint16_t scc_pci[5]    (10B)
+     *   0x74: uint8_t  scc_idx[5]    (5B)
+     *   0x79: uint8_t  scc_state[5]  (5B: 1=deactivated, 2=activated)
+     *   0x7e: uint8_t  scc_bw_enum[5](5B)
+     *   0x85: uint8_t  scc_ul_cfg[5] (5B)
+     *   0x8a: uint8_t  scc_num       (1B)
+     */
     memset(req, 0, sizeof(req));
-    memset(resp, 0, sizeof(resp));
+    memset(resp_nr, 0, sizeof(resp_nr));
     uint32_t subcmd = 0x24;
     memcpy(req, &subcmd, 4);
-    int rc_nr = fn_send(cli, 0x000B, req, 0x408, resp, 0x40c, 2500);
+    int rc_nr = fn_send(cli, 0x000B, req, 0x408, resp_nr, 0x40c, 2500);
     uint16_t qres_nr = 0;
     uint32_t rlen_nr = 0;
-    memcpy(&qres_nr, resp + 0x404, 2);
-    memcpy(&rlen_nr, resp + 0x04, 4);
+    memcpy(&qres_nr, resp_nr + 0x404, 2);
+    memcpy(&rlen_nr, resp_nr + 0x04, 4);
 
-    printf("{\"ok\":true,\"nr_sccs\":[");
+    int16_t nr_pcc_rssi10 = 0;
+    if (rc_nr == 0 && qres_nr == 0 && rlen_nr >= 0x8b)
+        memcpy(&nr_pcc_rssi10, resp_nr + 0x08 + 0x0e, 2);
+
+    printf("{\"ok\":true,\"nr_pcc_rssi\":");
+    print_json_opt_tenth(nr_pcc_rssi10, -1200, -200, false);
+    printf(",\"nr_sccs\":[");
     int nr_emitted = 0;
     if (rc_nr == 0 && qres_nr == 0 && rlen_nr >= 0x8b) {
-        const uint8_t *p = resp + 0x08;
+        const uint8_t *p = resp_nr + 0x08;
         int scc_num = p[0x8a];
         if (scc_num > 5) scc_num = 5;
         for (int i = 0; i < scc_num; i++) {
             uint32_t band = 0, arfcn = 0;
             uint16_t pci = 0;
-            int16_t rsrp10 = 0, sinr10 = 0;
+            int16_t rsrp10 = 0, rsrq10 = 0, sinr10 = 0, rssi10 = 0;
             memcpy(&band,   p + 0x10 + i * 4, 4);
             memcpy(&arfcn,  p + 0x24 + i * 4, 4);
             memcpy(&rsrp10, p + 0x38 + i * 2, 2);
-            memcpy(&sinr10, p + 0x56 + i * 2, 2);
+            memcpy(&rsrq10, p + 0x42 + i * 2, 2);
+            memcpy(&sinr10, p + 0x4c + i * 2, 2);
+            memcpy(&rssi10, p + 0x56 + i * 2, 2);
             memcpy(&pci,    p + 0x60 + i * 2, 2);
             uint8_t state   = p[0x79 + i];
             uint8_t bw_enum = p[0x7e + i];
             uint8_t ul_cfg  = p[0x85 + i];
             int bw_mhz = (bw_enum <= 16) ? nr_bw_tbl[bw_enum] : 0;
+            bool sig_present = (rsrp10 > -1400 && rsrp10 != 0) || (rssi10 > -1200 && rssi10 != 0);
             if (band > 0 && band < 512 && state > 0) {
                 if (nr_emitted++) putchar(',');
                 printf("{\"rat\":\"5gnr\",\"band\":\"n%u\",\"arfcn\":%u,\"pci\":%u,"
                        "\"bandwidth_mhz\":%d,\"state\":%u,\"ul\":%u,\"rsrp\":",
                        band, arfcn, pci, bw_mhz, state, ul_cfg);
-                if (rsrp10 <= -1400 || rsrp10 == 0)
+                print_json_opt_tenth(sig_present ? rsrp10 : 0, -1400, -250, false);
+                printf(",\"rsrq\":");
+                print_json_opt_tenth(sig_present ? rsrq10 : 0, -430, -10, false);
+                printf(",\"sinr\":");
+                if (!sig_present || sinr10 <= -230 || sinr10 > 500)
                     printf("null");
                 else
-                    printf("%.1f", rsrp10 / 10.0);
-                printf(",\"sinr\":");
-                if (sinr10 <= -230)
-                    printf("null}");
-                else
-                    printf("%.1f}", sinr10 / 10.0);
+                    printf("%.1f", sinr10 / 10.0);
+                printf(",\"rssi\":");
+                print_json_opt_tenth(sig_present ? rssi10 : 0, -1200, -200, false);
+                putchar('}');
             }
         }
     }
     printf("],\"lte_sccs\":[");
 
-    /* 2. LTE CA (msg 0x000B, subcmd 0x25 = 37, 181-byte payload at resp + 0x08) */
+    /* 2. LTE CA (msg 0x000B, subcmd 0x25 = 37, 181-byte payload at resp + 0x08)
+     * Exact ZTE B31 struct layout (verified against zte_topsw_nwinfo 0x36f74):
+     *   0x00: int32_t  scc_rsrp10[6] (24B, 0.1 dBm)
+     *   0x18: int32_t  scc_rsrq10[6] (24B, 0.1 dB)
+     *   0x30: int32_t  scc_rssi10[6] (24B, 0.1 dBm)
+     *   0x48: int32_t  scc_sinr10[6] (24B, 0.1 dB)
+     *   0x60: uint8_t  scc_num
+     *   0x67: uint8_t  scc_state[6]
+     *   0x6d: uint8_t  scc_ul_cfg[6]
+     *   0x73: uint32_t scc_band[6]
+     *   0x8b: uint32_t scc_earfcn[6]
+     *   0xa3: uint16_t scc_pci[6]
+     *   0xaf: uint8_t  scc_rbs[6]
+     */
     memset(req, 0, sizeof(req));
-    memset(resp, 0, sizeof(resp));
+    memset(resp_lte, 0, sizeof(resp_lte));
     subcmd = 0x25;
     memcpy(req, &subcmd, 4);
-    int rc_lte = fn_send(cli, 0x000B, req, 0x408, resp, 0x40c, 2500);
+    int rc_lte = fn_send(cli, 0x000B, req, 0x408, resp_lte, 0x40c, 2500);
     uint16_t qres_lte = 0;
     uint32_t rlen_lte = 0;
-    memcpy(&qres_lte, resp + 0x404, 2);
-    memcpy(&rlen_lte, resp + 0x04, 4);
+    memcpy(&qres_lte, resp_lte + 0x404, 2);
+    memcpy(&rlen_lte, resp_lte + 0x04, 4);
 
     int lte_emitted = 0;
     if (rc_lte == 0 && qres_lte == 0 && rlen_lte >= 0xb5) {
-        const uint8_t *p = resp + 0x08;
+        const uint8_t *p = resp_lte + 0x08;
         int scc_num = p[0x60];
         if (scc_num > 6) scc_num = 6;
         for (int i = 0; i < scc_num; i++) {
             uint32_t band = 0, earfcn = 0;
             uint16_t pci = 0;
+            int32_t rsrp10 = 0, rsrq10 = 0, rssi10 = 0, sinr10 = 0;
             uint8_t state = p[0x67 + i];
             uint8_t ul_cfg = p[0x6d + i];
             uint8_t rbs = p[0xaf + i];
+            memcpy(&rsrp10, p + 0x00 + i * 4, 4);
+            memcpy(&rsrq10, p + 0x18 + i * 4, 4);
+            memcpy(&rssi10, p + 0x30 + i * 4, 4);
+            memcpy(&sinr10, p + 0x48 + i * 4, 4);
             memcpy(&band,   p + 0x73 + i * 4, 4);
             memcpy(&earfcn, p + 0x8b + i * 4, 4);
             memcpy(&pci,    p + 0xa3 + i * 2, 2);
             int bw_mhz = (rbs == 6) ? 1 : (rbs / 5);
+            bool sig_present = (rsrp10 > -1400 && rsrp10 != 0) || (rssi10 > -1200 && rssi10 != 0);
             if (band > 0 && band < 260 && state > 0) {
                 if (lte_emitted++) putchar(',');
                 printf("{\"rat\":\"lte\",\"band\":\"B%u\",\"arfcn\":%u,\"pci\":%u,"
-                       "\"bandwidth_mhz\":%d,\"state\":%u,\"ul\":%u}",
+                       "\"bandwidth_mhz\":%d,\"state\":%u,\"ul\":%u,\"rsrp\":",
                        band, earfcn, pci, bw_mhz, state, ul_cfg);
+                print_json_opt_tenth(sig_present ? rsrp10 : 0, -1400, -250, false);
+                printf(",\"rsrq\":");
+                print_json_opt_tenth(sig_present ? rsrq10 : 0, -430, -10, false);
+                printf(",\"sinr\":");
+                if (!sig_present || sinr10 <= -230 || sinr10 > 500)
+                    printf("null");
+                else
+                    printf("%.1f", sinr10 / 10.0);
+                printf(",\"rssi\":");
+                print_json_opt_tenth(sig_present ? rssi10 : 0, -1200, -200, false);
+                putchar('}');
             }
         }
     }
-    printf("]}\n");
+    if (dump_raw) {
+        printf("],\"nr_raw_len\":%u,\"nr_raw\":", rlen_nr);
+        print_hex_bytes(resp_nr + 0x08, (rlen_nr <= 0x8b && rlen_nr > 0) ? rlen_nr : 0x8b);
+        printf(",\"lte_raw_len\":%u,\"lte_raw\":", rlen_lte);
+        print_hex_bytes(resp_lte + 0x08, (rlen_lte <= 0xb5 && rlen_lte > 0) ? rlen_lte : 0xb5);
+        printf("}\n");
+    } else {
+        printf("]}\n");
+    }
 
     fn_rel(cli);
     if (notif) fn_rel(notif);
@@ -2916,22 +2997,27 @@ static void poll_zte_ca_sccs(qmi_client_type cli, qmi_client_send_msg_sync_fn fn
             for (int i = 0; i < scc_num; i++) {
                 uint32_t band = 0, arfcn = 0;
                 uint16_t pci = 0;
-                int16_t rsrp10 = 0, sinr10 = 0;
+                int16_t rsrp10 = 0, rsrq10 = 0, sinr10 = 0, rssi10 = 0;
                 memcpy(&band,   p + 0x10 + i * 4, 4);
                 memcpy(&arfcn,  p + 0x24 + i * 4, 4);
                 memcpy(&rsrp10, p + 0x38 + i * 2, 2);
-                memcpy(&sinr10, p + 0x56 + i * 2, 2);
+                memcpy(&rsrq10, p + 0x42 + i * 2, 2);
+                memcpy(&sinr10, p + 0x4c + i * 2, 2);
+                memcpy(&rssi10, p + 0x56 + i * 2, 2);
                 memcpy(&pci,    p + 0x60 + i * 2, 2);
                 uint8_t state = p[0x79 + i];
                 if (band > 0 && band < 512 && state > 0 && pci <= 1007 && arfcn >= 100000) {
+                    bool sig_ok = (rsrp10 > -1400 && rsrp10 != 0) || (rssi10 > -1200 && rssi10 != 0);
                     double rsrp = rsrp10 / 10.0;
+                    double rsrq = rsrq10 / 10.0;
                     double sinr = sinr10 / 10.0;
-                    bool hrp = (rsrp >= -145.0 && rsrp <= -25.0);
-                    bool hsn = (sinr >= -25.0 && sinr <= 50.0);
+                    bool hrp = sig_ok && (rsrp10 > -1400 && rsrp10 != 0 && rsrp <= -25.0);
+                    bool hrq = sig_ok && (rsrq10 > -430 && rsrq10 != 0 && rsrq <= -1.0);
+                    bool hsn = sig_ok && (sinr10 > -230 && sinr <= 50.0);
                     push_candidate_locked(pci, arfcn, band, now_ms);
                     upsert_cell_locked(0, pci, arfcn, band, ARFCN_EXACT,
                                        (g_cur_nr_arfcn > 0 && arfcn != g_cur_nr_arfcn),
-                                       hrp, rsrp, false, 0, hsn, sinr, false, true, now_ms);
+                                       hrp, rsrp, hrq, rsrq, hsn, sinr, false, true, now_ms);
                     single_scc_arfcn = arfcn;
                     active_nr_sccs++;
                 }
@@ -2960,15 +3046,27 @@ static void poll_zte_ca_sccs(qmi_client_type cli, qmi_client_send_msg_sync_fn fn
             for (int i = 0; i < scc_num; i++) {
                 uint32_t band = 0, earfcn = 0;
                 uint16_t pci = 0;
+                int32_t rsrp10 = 0, rsrq10 = 0, rssi10 = 0, sinr10 = 0;
                 uint8_t state = p[0x67 + i];
+                memcpy(&rsrp10, p + 0x00 + i * 4, 4);
+                memcpy(&rsrq10, p + 0x18 + i * 4, 4);
+                memcpy(&rssi10, p + 0x30 + i * 4, 4);
+                memcpy(&sinr10, p + 0x48 + i * 4, 4);
                 memcpy(&band,   p + 0x73 + i * 4, 4);
                 memcpy(&earfcn, p + 0x8b + i * 4, 4);
                 memcpy(&pci,    p + 0xa3 + i * 2, 2);
                 if (band > 0 && band < 260 && state > 0 && pci <= 503 && earfcn > 0) {
+                    bool sig_ok = (rsrp10 > -1400 && rsrp10 != 0) || (rssi10 > -1200 && rssi10 != 0);
+                    double rsrp = rsrp10 / 10.0;
+                    double rsrq = rsrq10 / 10.0;
+                    double sinr = sinr10 / 10.0;
+                    bool hrp = sig_ok && (rsrp10 > -1400 && rsrp10 != 0 && rsrp <= -25.0);
+                    bool hrq = sig_ok && (rsrq10 > -430 && rsrq10 != 0 && rsrq <= -1.0);
+                    bool hsn = sig_ok && (sinr10 > -230 && sinr <= 50.0);
                     push_candidate_locked(pci, earfcn, band, now_ms);
                     upsert_cell_locked(1, pci, earfcn, band, ARFCN_EXACT,
                                        (g_cur_lte_arfcn > 0 && earfcn != g_cur_lte_arfcn),
-                                       false, 0, false, 0, false, 0, false, true, now_ms);
+                                       hrp, rsrp, hrq, rsrq, hsn, sinr, false, true, now_ms);
                 }
             }
             pthread_mutex_unlock(&g_nbr_lock);
@@ -4391,7 +4489,8 @@ int main(int argc, char **argv) {
     } else if (strcmp(cmd, "arm-ambr") == 0) {
         return cmd_arm_ambr();
     } else if (strcmp(cmd, "ca-info") == 0) {
-        return cmd_ca_info();
+        bool dump_raw = (argc >= 3 && strcmp(argv[2], "--raw") == 0);
+        return cmd_ca_info(dump_raw);
     } else if (strcmp(cmd, "lock-lte") == 0 && argc >= 4) {
         return cmd_cell_lock_lte(true, (uint16_t)strtoul(argv[2], NULL, 10), (uint32_t)strtoul(argv[3], NULL, 10));
     } else if (strcmp(cmd, "unlock-lte") == 0) {
