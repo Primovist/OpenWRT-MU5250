@@ -576,6 +576,20 @@ static bool is_ims_dnn(const char *dnn) {
            (dnn[3] == '\0' || dnn[3] == '.');
 }
 
+/* Compare the network identifier, allowing the 3GPP operator suffix. */
+static bool ambr_apn_matches(const char *dnn, const char *apn) {
+    if (!apn || !*apn || !dnn || !*dnn) return true;
+    size_t n = strlen(apn);
+    if (strncasecmp(dnn, apn, n)) return false;
+    if (!dnn[n]) return true;
+    const char *s = dnn + n;
+    if (strlen(s) != 19 || strncasecmp(s, ".mnc", 4) ||
+        strncasecmp(s + 7, ".mcc", 4) || strcasecmp(s + 14, ".gprs")) return false;
+    for (int i = 4; i < 7; i++) if (s[i] < '0' || s[i] > '9') return false;
+    for (int i = 11; i < 14; i++) if (s[i] < '0' || s[i] > '9') return false;
+    return true;
+}
+
 /* Higher ranks win even if a less specific slot has a newer modem timestamp. */
 static int ambr_dnn_rank(const AmbrInfo *info) {
     if (is_ims_dnn(info->dnn)) return 0;
@@ -592,7 +606,7 @@ static bool ambr_prefer(const AmbrInfo *cand, unsigned slot, const AmbrInfo *bes
     return slot < best_slot;
 }
 
-static int cmd_ambr(void) {
+static int cmd_ambr(const char *apn) {
     static const struct { uint16_t id; uint8_t type; } slots[] = {
         {0xB800, 1}, {0xB800, 2}, {0xB0E2, 5}
     };
@@ -618,7 +632,8 @@ static int cmd_ambr(void) {
             AmbrInfo cand = {0};
             bool parsed = slots[i].id == 0xB800 ? parse_5gsm_nas_blob(resp + 8, n, &cand)
                                                 : parse_lte_esm_blob(resp + 8, n, &cand);
-            if (parsed && ambr_prefer(&cand, i, &info, best_slot)) {
+            if (parsed && ambr_apn_matches(cand.dnn, apn) &&
+                ambr_prefer(&cand, i, &info, best_slot)) {
                 info = cand;
                 best_slot = i;
             }
@@ -5188,7 +5203,7 @@ int main(int argc, char **argv) {
     }
     const char *cmd = argv[1];
     if (strcmp(cmd, "ambr") == 0) {
-        return cmd_ambr();
+        return cmd_ambr(argc >= 3 ? argv[2] : NULL);
     } else if (strcmp(cmd, "arm-ambr") == 0) {
         return cmd_arm_ambr();
     } else if (strcmp(cmd, "ca-info") == 0) {

@@ -41,6 +41,14 @@ class CaptureTests(unittest.TestCase):
                 self.assertEqual(report['dl_mbps'], 7 if valid else 0)
                 self.assertEqual(report['ul_mbps'], 4 if valid else 0)
 
+    def test_ambr_selects_current_apn_before_newer_other_session(self):
+        r = self.invoke(self.build.name, 'ambr_multiple')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        report = json.loads(r.stdout)
+        self.assertTrue(report['ok'])
+        self.assertEqual(report['dnn'], 'net')
+        self.assertEqual(report['dl_mbps'], 7)
+
     def test_capture(self):
         for case, reason in [('normal', 'record_limit'), ('byte_limit', 'byte_limit'),
                              ('short_write', 'output_write_failed')]:

@@ -733,7 +733,9 @@ function poll_ambr_live() {
 		return false;
 	}
 
-	let ambr_raw = sh(`${QMI_DIAG} ambr`);
+	// APNs are DNS names; only pass validated characters through the shell.
+	let query_apn = match(live_apn || '', /^[A-Za-z0-9._-]+$/) ? live_apn : '';
+	let ambr_raw = sh(`${QMI_DIAG} ambr '${query_apn}'`);
 	let aj = safe_json(ambr_raw, {});
 	if (aj && aj.ok) {
 		let dts = aj.diag_ts || '';

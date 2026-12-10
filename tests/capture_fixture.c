@@ -58,6 +58,17 @@ static int send_msg(void *h, unsigned msg, void *request, unsigned req_sz,
     if (req[0] == 0x12) return is_case("arm_failure") ? -1 : 0;
     assert(req[0] == 0x13);
     if (!strncmp(scenario, "ambr_", 5)) {
+        if (is_case("ambr_multiple")) {
+            if (req[9] != 0xb8 || (req[10] != 1 && req[10] != 2)) return 0;
+            uint8_t *blob = resp + 8;
+            blob[2] = req[8]; blob[3] = req[9]; blob[4] = req[10];
+            blob[0x16] = 0xc2; blob[0x1a] = 6;
+            blob[0x1b] = blob[0x1e] = 6; blob[0x1d] = req[10] == 1 ? 7 : 9;
+            blob[0x20] = 4; blob[0x21] = 0x25; blob[0x22] = 4; blob[0x23] = 3;
+            memcpy(blob + 0x24, req[10] == 1 ? "net" : "foo", 3);
+            resp[4] = 0x27;
+            return 0;
+        }
         if (req[10] != 1) return 0;
         uint8_t *blob = resp + 8;
         blob[2] = req[8]; blob[3] = req[9]; blob[0x16] = 0xc2;
@@ -144,6 +155,10 @@ static void test_helpers(void) {
     AmbrInfo unknown = {.valid=true, .diag_ts=2}, ims = {.valid=true, .diag_ts=3, .dnn="ImS.foo"};
     assert(ambr_prefer(&data, 2, &unknown, 0) && ambr_prefer(&unknown, 0, &ims, 1));
     assert(ambr_prefer(&data, 0, &data, 1) && !ambr_prefer(&data, 1, &data, 0));
+    assert(ambr_apn_matches("internet.mnc001.mcc460.gprs", "Internet"));
+    assert(!ambr_apn_matches("internet2.mnc001.mcc460.gprs", "internet"));
+    assert(!ambr_apn_matches("internet.mnc00x.mcc460.gprs", "internet"));
+    assert(ambr_apn_matches("", "internet"));
     uint8_t lte[25] = {0}; AmbrInfo out = {0};
     lte[0x12] = 0xc1; lte[0x13] = 1; lte[0x14] = 9;
     lte[0x16] = 1; lte[0x17] = 1;
@@ -163,7 +178,7 @@ int main(int argc, char **argv) {
     assert(argc == 2); scenario = argv[1];
     if (is_case("helpers")) { test_helpers(); return 0; }
     if (!strncmp(scenario, "ambr_", 5)) {
-        int rc = cmd_ambr();
+        int rc = cmd_ambr(is_case("ambr_multiple") ? "net" : NULL);
         assert(!clients && !libraries);
         return rc;
     }
