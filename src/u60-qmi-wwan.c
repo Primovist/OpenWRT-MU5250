@@ -150,6 +150,10 @@ static void write_state_and_hold(AppCtx *ctx)
     g_string_append_printf(s, "IPV6_DNS2=%s\n", ctx->ip6_dns2);
     g_string_append_printf(s, "IPV6_MTU=%u\n", ctx->ip6_mtu ? ctx->ip6_mtu : 1500);
     g_string_append_printf(s, "APN=%s\n", ctx->live_apn);
+    const char *ambr_generation = getenv("U60_AMBR_GENERATION");
+    const char *ambr_baseline = getenv("U60_AMBR_BASELINE");
+    g_string_append_printf(s, "AMBR_GENERATION=%s\nAMBR_BASELINE=%s\n",
+                           ambr_generation ? ambr_generation : "", ambr_baseline ? ambr_baseline : "");
     g_string_append(s, "READY=1\n");
 
     if (ctx->state_file) {

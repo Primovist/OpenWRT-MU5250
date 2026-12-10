@@ -422,6 +422,19 @@ elif [ -s "$APN_CFG" ]; then
 	fi
 fi
 
+# Record a diagnostic timestamp before this WDS session is established.
+# An incomplete query is not a trustworthy baseline.
+unset U60_AMBR_BASELINE
+U60_AMBR_GENERATION="$$-$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)"
+export U60_AMBR_GENERATION
+ambr_before="$(run_qmi_diag ambr 2>/dev/null || :)"
+ambr_complete="$(printf '%s' "$ambr_before" | jsonfilter -e '@.query_complete' 2>/dev/null || :)"
+ambr_baseline="$(printf '%s' "$ambr_before" | jsonfilter -e '@.max_diag_ts' 2>/dev/null || :)"
+case "$ambr_baseline" in *[!0-9a-fA-F]*|'') ambr_baseline='' ;; esac
+if [ "$ambr_complete" = "true" ] && [ "${#ambr_baseline}" = 16 ]; then
+	export U60_AMBR_BASELINE="$ambr_baseline"
+fi
+
 log "Starting u60-qmi-wwan 5G session manager (${COLD_FLAG:-warm} sub=$SUB ep=$EP_IFACE mux=$MUX_ID profile=$PROFILE ip-family=$IP_FAM rx=$RX_PIPE tx=$TX_PIPE)"
 # shellcheck disable=SC2086
 /usr/sbin/u60-qmi-wwan --node=3 --ep-iface="$EP_IFACE" --mux-id="$MUX_ID" --profile="$PROFILE" --subscription="$SUB" \

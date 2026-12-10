@@ -291,7 +291,7 @@ static bool parse_5gsm_nas_blob(const uint8_t *p, int len, AmbrInfo *out) {
         return false;
     /* Match zte_topsw_data 0x25d4c..0x25ef0 layout (0xB800 5GSM OTA) */
     uint8_t msg_type = p[0x16];
-    if (msg_type != 0xC2) /* PDU SESSION ESTABLISHMENT ACCEPT */
+    if (p[0x13] != 0x2e || p[0x14] == 0 || p[0x14] > 15 || msg_type != 0xC2)
         return false;
 
     uint64_t ts = 0;
@@ -318,7 +318,7 @@ static bool parse_5gsm_nas_blob(const uint8_t *p, int len, AmbrInfo *out) {
 
     out->valid = true;
     out->diag_ts = ts;
-    out->pdu_session_id = p[0x14] ? p[0x14] : p[0x11];
+    out->pdu_session_id = p[0x14];
     out->msg_type = msg_type;
     out->dl_unit = dl_unit;
     out->ul_unit = ul_unit;
@@ -576,6 +576,19 @@ static bool is_ims_dnn(const char *dnn) {
            (dnn[3] == '\0' || dnn[3] == '.');
 }
 
+static bool ambr_matches_apn(const char *dnn, const char *apn) {
+    if (!apn || !*apn || !dnn || !*dnn) return true;
+    size_t n = strlen(apn);
+    if (strncasecmp(dnn, apn, n)) return false;
+    if (!dnn[n]) return true;
+    const char *suffix = dnn + n;
+    if (strlen(suffix) != 19 || strncasecmp(suffix, ".mnc", 4) ||
+        strncasecmp(suffix + 7, ".mcc", 4) || strcasecmp(suffix + 14, ".gprs")) return false;
+    for (int i = 4; i < 7; i++) if (suffix[i] < '0' || suffix[i] > '9') return false;
+    for (int i = 11; i < 14; i++) if (suffix[i] < '0' || suffix[i] > '9') return false;
+    return true;
+}
+
 /* Higher ranks win even if a less specific slot has a newer modem timestamp. */
 static int ambr_dnn_rank(const AmbrInfo *info) {
     if (is_ims_dnn(info->dnn)) return 0;
@@ -592,17 +605,26 @@ static bool ambr_prefer(const AmbrInfo *cand, unsigned slot, const AmbrInfo *bes
     return slot < best_slot;
 }
 
-static int cmd_ambr(void) {
+static int cmd_ambr(const char *apn, const char *baseline, int pdu_session_id) {
     static const struct { uint16_t id; uint8_t type; } slots[] = {
         {0xB800, 1}, {0xB800, 2}, {0xB0E2, 5}
     };
     AmbrInfo info = {0};
     unsigned best_slot = 0;
+    uint64_t max_ts = 0;
+    bool query_complete = false;
+    uint64_t since = 0;
+    bool filter_since = false;
+    if (baseline && strlen(baseline) == 16 && strspn(baseline, "0123456789abcdefABCDEF") == 16) {
+        since = strtoull(baseline, NULL, 16);
+        filter_since = true;
+    }
     QmiContext qmi = {0};
     char err[256] = {0};
     if (open_qmi_service("libzteqmi.so", "zte_qmi_get_service_object_internal_v01",
                          1, 3, 5, &qmi, err, sizeof(err)) == 0) {
         bool all_empty = true;
+        query_complete = true;
         for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++) {
             uint8_t req[0x408] = {0}, resp[0x40c] = {0};
             int off = 0;
@@ -614,11 +636,20 @@ static int cmd_ambr(void) {
             int rc = qmi.send(qmi.client, 0x000D, req, sizeof(req), resp, sizeof(resp), 3000);
             int n = zte_response_len(rc, resp, sizeof(resp));
             if (n != 0) all_empty = false;
-            if (n < 12 || n > 0x3f8 || resp[10] != req[8] || resp[11] != req[9]) continue;
+            if (n == 0) continue;
+            if (n < 12 || n > 0x3f8 || resp[10] != req[8] || resp[11] != req[9]) {
+                query_complete = false;
+                continue;
+            }
+            uint64_t ts = 0;
+            memcpy(&ts, resp + 12, sizeof(ts));
+            if (ts > max_ts) max_ts = ts;
             AmbrInfo cand = {0};
             bool parsed = slots[i].id == 0xB800 ? parse_5gsm_nas_blob(resp + 8, n, &cand)
                                                 : parse_lte_esm_blob(resp + 8, n, &cand);
-            if (parsed && ambr_prefer(&cand, i, &info, best_slot)) {
+            if (parsed && (!filter_since || cand.diag_ts > since) &&
+                (!pdu_session_id || (slots[i].id == 0xB800 && cand.pdu_session_id == pdu_session_id)) &&
+                ambr_matches_apn(cand.dnn, apn) && ambr_prefer(&cand, i, &info, best_slot)) {
                 info = cand;
                 best_slot = i;
             }
@@ -634,7 +665,9 @@ static int cmd_ambr(void) {
     const char *kind = !info.valid || !info.dnn[0] ? "unknown" :
                        is_ims_dnn(info.dnn) ? "ims" : "data";
     if (info.valid && is_ims_dnn(info.dnn)) memset(&info, 0, sizeof(info));
-    printf("{\"metrics_valid\":%s,\"dnn_kind\":\"%s\",", info.valid ? "true" : "false", kind);
+    printf("{\"metrics_valid\":%s,\"query_complete\":%s,\"max_diag_ts\":\"%016llx\",\"dnn_kind\":\"%s\",",
+           info.valid ? "true" : "false", query_complete ? "true" : "false",
+           (unsigned long long)max_ts, kind);
     printf("\"ok\":%s,\"qci\":%d,\"qci2\":%d,\"dl_mbps\":%.2f,\"ul_mbps\":%.2f,"
            "\"pdu_session_id\":%d,\"dnn\":",
            info.valid ? "true" : "false",
@@ -5188,7 +5221,9 @@ int main(int argc, char **argv) {
     }
     const char *cmd = argv[1];
     if (strcmp(cmd, "ambr") == 0) {
-        return cmd_ambr();
+        int psi = argc >= 5 ? atoi(argv[4]) : 0;
+        if (psi < 1 || psi > 15) psi = 0;
+        return cmd_ambr(argc >= 3 ? argv[2] : NULL, argc >= 4 ? argv[3] : NULL, psi);
     } else if (strcmp(cmd, "arm-ambr") == 0) {
         return cmd_arm_ambr();
     } else if (strcmp(cmd, "ca-info") == 0) {

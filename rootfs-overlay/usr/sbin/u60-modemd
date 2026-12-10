@@ -9,7 +9,6 @@ import * as uci from 'uci';
 const STATE_JSON  = '/tmp/u60-state.json';
 const LOCK_STATE  = '/data/openwrt-custom/state/modem-lock.json';
 const ORIG_IMEI   = '/data/openwrt-custom/state/original-imei.txt';
-const AMBR_CACHE  = '/data/openwrt-custom/state/ambr-cache.json';
 const TRAF_CFG    = '/data/openwrt-custom/state/traffic-cfg.json';
 const TRAF_LEDGER = '/data/openwrt-custom/state/traffic-ledger.json';
 const TRAF_OLD    = '/data/openwrt-custom/state/traffic.dat';
@@ -309,7 +308,9 @@ let prev_wan_v4 = '';
 let prev_wan_v6 = '';
 let last_valid_diag_ts = '';
 let invalidated_diag_ts = '';
+let ambr_generation = '';
 let ambr_fast_retries = 3;
+let ambr_last_retry_s = 0;
 let cached_modem = {
 	registered: false, roaming: false, rat: '5G', operator_zh: '搜寻网络',
 	operator_short: '5G', plmn_name: '',
@@ -444,7 +445,7 @@ function enrich_scc_signal(scc, scc_idx, rat_qsh, base_rsrp, base_rsrq, base_sin
 function read_live_5g_env() {
 	let s5g = read_first('/tmp/run/u60-5g.env', '');
 	if (!s5g) s5g = read_first('/tmp/u60-5g.state', '');
-	let dns1 = '', dns2 = '', apn = '', pdu_type = '', iface = '', ready = false;
+	let dns1 = '', dns2 = '', apn = '', ipv4 = '', generation = '', baseline = '', pdu_type = '', iface = '', ready = false;
 	for (let l in split(s5g, '\n')) {
 		l = trim(l);
 		if (substr(l, 0, 10) == 'IPV4_DNS1=') dns1 = substr(l, 10);
@@ -452,12 +453,15 @@ function read_live_5g_env() {
 		else if (substr(l, 0, 10) == 'IPV4_DNS2=') dns2 = substr(l, 10);
 		else if (substr(l, 0, 9) == 'IP4_DNS2=') dns2 = substr(l, 9);
 		else if (substr(l, 0, 4) == 'APN=') apn = trim(substr(l, 4));
+		else if (substr(l, 0, 10) == 'IPV4_ADDR=') ipv4 = trim(substr(l, 10));
+		else if (substr(l, 0, 16) == 'AMBR_GENERATION=') generation = trim(substr(l, 16));
+		else if (substr(l, 0, 14) == 'AMBR_BASELINE=') baseline = trim(substr(l, 14));
 		else if (substr(l, 0, 9) == 'PDU_TYPE=') pdu_type = trim(substr(l, 9));
 		else if (substr(l, 0, 10) == 'WAN_IFACE=') iface = trim(substr(l, 10));
 		else if (l == 'READY=1') ready = true;
 	}
 	if (!iface) iface = (pdu_type == 'Ethernet') ? 'rmnet_eth0' : 'rmnet_data0';
-	return { dns1, dns2, apn, pdu_type, iface, ready };
+	return { dns1, dns2, apn, ipv4, generation, baseline, pdu_type, iface, ready };
 }
 
 function decode_iccid_bcd(bytes) {
@@ -723,8 +727,12 @@ function poll_sim_hotswap() {
 function poll_ambr_live() {
 	let env5g = read_live_5g_env();
 	let live_apn = env5g.apn;
+	if (env5g.ready && env5g.generation && env5g.generation != ambr_generation) {
+		ambr_generation = env5g.generation;
+		ambr_fast_retries = match(env5g.baseline || '', /^[0-9a-fA-F]{16}$/) ? 15 : 0;
+	}
 
-	if (cached_slow.sim_state != 'ready' || !cached_modem.registered) {
+	if (cached_slow.sim_state != 'ready' || !cached_modem.registered || !env5g.ready || !env5g.generation) {
 		cached_slow.qci = 0;
 		cached_slow.qci2 = 0;
 		cached_slow.ambr_dl_mbps = 0;
@@ -733,13 +741,46 @@ function poll_ambr_live() {
 		return false;
 	}
 
-	let ambr_raw = sh(`${QMI_DIAG} ambr`);
+	let query_apn = match(live_apn || '', /^[A-Za-z0-9._-]{1,62}$/) ? live_apn : '';
+	let query_baseline = match(env5g.baseline || '', /^[0-9a-fA-F]{16}$/) ? env5g.baseline : '';
+	let ambr_raw = sh(`${QMI_DIAG} ambr '${query_apn}' '${query_baseline}'`);
 	let aj = safe_json(ambr_raw, {});
 	if (aj && aj.ok) {
 		let dts = aj.diag_ts || '';
 		let raw_dnn = aj.dnn || '';
 		let short_dnn = replace(raw_dnn, /\.mnc[0-9]+\.mcc[0-9]+\.gprs$/i, '');
 		let stale = false;
+		let session_matches = !!short_dnn;
+		if (env5g.generation && !short_dnn && query_apn && aj.source == 'zte_qmi_5g_live' &&
+		    aj.pdu_session_id > 0 && aj.pdu_session_id <= 15) {
+			// DNN is optional in 5GSM. Only associate an unnamed record when
+			// CGCONTRDP supplies its independent PDU session ID for this APN.
+			let at = safe_json(sh(`/usr/sbin/u60-nas-ctl at 'AT+CGCONTRDP'`), {});
+			for (let row in split(at.response || '', '\n')) {
+				if (!match(row, /^\+CGCONTRDP:/)) continue;
+				let fields = split(row, ',');
+				if (length(fields) < 19) continue;
+				let apn = replace(trim(fields[2] || ''), /^"|"$/g, '');
+				let psi = trim(fields[18] || '');
+				let address = replace(trim(fields[3] || ''), /^"|"$/g, '');
+				if (env5g.ipv4 && env5g.ipv4 != '0.0.0.0' && (address == env5g.ipv4 || index(address, env5g.ipv4 + '.') == 0) &&
+				    lc(apn) == lc(query_apn) && match(psi, /^[0-9]+$/) && int(psi) > 0 && int(psi) <= 15) {
+					let matched = safe_json(sh(`${QMI_DIAG} ambr '${query_apn}' '${query_baseline}' '${int(psi)}'`), {});
+					if (matched?.ok && matched.source == 'zte_qmi_5g_live' && matched.pdu_session_id == int(psi)) {
+						aj = matched;
+						dts = aj.diag_ts || '';
+						raw_dnn = aj.dnn || '';
+						short_dnn = replace(raw_dnn, /\.mnc[0-9]+\.mcc[0-9]+\.gprs$/i, '');
+						session_matches = true;
+						break;
+					}
+				}
+			}
+		}
+		if (env5g.generation && (!env5g.ready || !query_apn || !session_matches ||
+		    !match(env5g.baseline || '', /^[0-9a-fA-F]{16}$/) ||
+		    !match(dts, /^[0-9a-fA-F]{16}$/) || lc(dts) <= lc(env5g.baseline)))
+			stale = true;
 
 		// Guard 1: Reject pre-swap MPSS zlog packet with identical DIAG timestamp
 		if (dts != '' && invalidated_diag_ts != '' && dts == invalidated_diag_ts)
@@ -765,33 +806,6 @@ function poll_ambr_live() {
 			cached_slow.ambr_ul_mbps = aj.ul_mbps || 0;
 			cached_slow.dnn = short_dnn || live_apn || '';
 			cached_slow.ambr_source = aj.source || '';
-			if (cached_slow.iccid != '' && (cached_slow.qci > 0 || cached_slow.ambr_dl_mbps > 0)) {
-				fs.mkdir('/data/openwrt-custom/state');
-				fs.writefile(AMBR_CACHE + '.tmp', sprintf('%J\n', {
-					iccid: cached_slow.iccid,
-					qci: cached_slow.qci,
-					qci2: cached_slow.qci2,
-					ambr_dl_mbps: cached_slow.ambr_dl_mbps,
-					ambr_ul_mbps: cached_slow.ambr_ul_mbps,
-					dnn: cached_slow.dnn,
-					source: cached_slow.ambr_source
-				}));
-				fs.rename(AMBR_CACHE + '.tmp', AMBR_CACHE);
-			}
-			return true;
-		}
-	}
-
-	// Restore per-ICCID persisted QoS if current SIM's PDU session predates daemon restart
-	if (cached_slow.iccid != '') {
-		let cj = safe_json(read_first(AMBR_CACHE, ''), {});
-		if (cj && cj.iccid == cached_slow.iccid && (cj.qci > 0 || cj.ambr_dl_mbps > 0)) {
-			cached_slow.qci = cj.qci || 0;
-			cached_slow.qci2 = cj.qci2 || 0;
-			cached_slow.ambr_dl_mbps = cj.ambr_dl_mbps || 0;
-			cached_slow.ambr_ul_mbps = cj.ambr_ul_mbps || 0;
-			cached_slow.dnn = cj.dnn || live_apn || '';
-			cached_slow.ambr_source = cj.source || 'cached_iccid';
 			return true;
 		}
 	}
@@ -3588,12 +3602,14 @@ while (true) {
 		fs.unlink('/tmp/.u60-force-slow');
 		force_wifi_refresh = true;
 		poll_modem_slow();
+		ambr_last_retry_s = time();
 		if (cached_slow.qci > 0 && cached_slow.ambr_dl_mbps > 0)
 			ambr_fast_retries = 0;
-	} else if (ui_active && ambr_fast_retries > 0) {
+	} else if (ambr_fast_retries > 0 && (now_s - ambr_last_retry_s >= (ui_active ? 2 : 5) || now_s < ambr_last_retry_s)) {
 		ambr_fast_retries--;
 		if (poll_ambr_live() && cached_slow.qci > 0 && cached_slow.ambr_dl_mbps > 0)
 			ambr_fast_retries = 0;
+		ambr_last_retry_s = time();
 	}
 	build_full_state(ui_active);
 	tick++;
