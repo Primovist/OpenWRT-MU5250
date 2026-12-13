@@ -127,7 +127,11 @@ if [ "$BINS_ONLY" = "0" ]; then
 
     echo "==> Compiling OpenWrt toolchain, target packages & rootfs (-j$JOBS)..."
     make download -j"$JOBS" || make download -j1 V=s
-    make -j"$JOBS"
+    if ! make -j"$JOBS"; then
+        echo "Parallel build failed; retrying serially with verbose output for diagnosis." >&2
+        make -j1 V=s || true
+        exit 1
+    fi
 
     RAW_ROOTFS="$(ls -1t bin/targets/armsr/armv8/*rootfs.tar.gz 2>/dev/null | head -n 1 || true)"
     if [ -z "$RAW_ROOTFS" ]; then

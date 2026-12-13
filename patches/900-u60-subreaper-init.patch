@@ -70,12 +70,13 @@ diff --git a/state.c b/state.c
 index 8464ba9..4303d3c 100644
 --- a/state.c
 +++ b/state.c
-@@ -40,6 +40,37 @@ enum {
+@@ -40,6 +40,38 @@ enum {
  	__STATE_MAX,
  };
  
 +#include <dirent.h>
 +#include <sys/stat.h>
++#include "libc-compat.h"
 +static void terminate_subreaper_children(int sig)
 +{
 +	DIR *dir = opendir("/proc");
