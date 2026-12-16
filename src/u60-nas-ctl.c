@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #ifndef AF_QIPCRTR
@@ -1440,13 +1441,87 @@ static void read_at_response(int fd, char *out, size_t capacity, unsigned timeou
     }
 }
 
+/* Classify activation before opening the transport. Verify explicit CIDs
+ * against a fresh context listing on the same transport before sending. */
+static gboolean parse_cgact(const char *cmd, gboolean cids[256]) {
+    char normalized[280];
+    size_t n = 0;
+    for (; *cmd && n + 1 < sizeof(normalized); cmd++) {
+        if (!g_ascii_isspace(*cmd)) normalized[n++] = g_ascii_toupper(*cmd);
+    }
+    normalized[n] = '\0';
+    const char *p = strstr(normalized, "+CGACT=");
+    if (!p) return FALSE;
+    /* Do not accept compound activation commands in the passthrough. */
+    if (strchr(normalized, ';')) return TRUE;
+    p += sizeof("+CGACT=") - 1;
+    if (!strcmp(p, "?")) return FALSE;
+    char *end;
+    long state = strtol(p, &end, 10);
+    if (end == p || (*end && *end != ',')) return TRUE;
+    if (state == 0) return FALSE;
+    if (state != 1) return TRUE;
+    /* An omitted CID can apply activation to all defined contexts. */
+    if (!*end) return TRUE;
+    while (*end == ',') {
+        p = end + 1;
+        long cid = strtol(p, &end, 10);
+        if (end == p || cid < 1 || cid > 255) return TRUE;
+        cids[cid] = TRUE;
+    }
+    return *end != '\0';
+}
+
+static gboolean check_activation_contexts(const char *response, const gboolean cids[256]) {
+    gboolean seen[256] = {FALSE};
+    gchar **lines = g_strsplit_set(response, "\r\n", -1);
+    const char *last = "";
+    gboolean valid = TRUE;
+    for (gchar **it = lines; *it; it++) {
+        const char *line = g_strstrip(*it);
+        if (!*line) continue;
+        last = line;
+        if (!g_str_has_prefix(line, "+CGDCONT:")) continue;
+        unsigned cid;
+        char type[32];
+        int consumed = 0;
+        if (sscanf(line, "+CGDCONT: %3u , \"%31[^\"]\" %n", &cid, type, &consumed) != 2 ||
+            !consumed || (line[consumed] && line[consumed] != ',') || cid >= 256) {
+            valid = FALSE;
+            break;
+        }
+        if (!cids[cid]) continue;
+        if (seen[cid] || (g_ascii_strcasecmp(type, "IP") && g_ascii_strcasecmp(type, "IPV4") &&
+                         g_ascii_strcasecmp(type, "IPV6") && g_ascii_strcasecmp(type, "IPV4V6") &&
+                         g_ascii_strcasecmp(type, "PPP") && g_ascii_strcasecmp(type, "NON-IP"))) {
+            valid = FALSE;
+            break;
+        }
+        seen[cid] = TRUE;
+    }
+    valid = valid && !strcmp(last, "OK");
+    for (unsigned i = 1; valid && i < 256; i++)
+        if (cids[i] && !seen[i]) valid = FALSE;
+    g_strfreev(lines);
+    return valid;
+}
+
 static int run_at_command(const char *cmd) {
+    if (strpbrk(cmd, "\r\n")) {
+        puts("{\"ok\":false,\"error\":\"AT 调试仅允许单行指令\"}");
+        return 1;
+    }
     const char *devs[] = { "/dev/smd11", "/dev/smd7", NULL };
     const char probe[] = "AT\r\n";
     char req[280];
     int rlen = snprintf(req, sizeof(req), "%s\r\n", cmd);
     if (rlen <= 2 || rlen >= (int)sizeof(req)) {
         printf("{\"ok\":false,\"error\":\"AT 指令长度不合法\"}\n");
+        return 1;
+    }
+    gboolean activation_cids[256] = {FALSE};
+    if (parse_cgact(cmd, activation_cids)) {
+        puts("{\"ok\":false,\"error\":\"已拦截全量或格式不明确的 AT 激活指令，请明确指定普通数据 CID\"}");
         return 1;
     }
 
@@ -1490,6 +1565,22 @@ static int run_at_command(const char *cmd) {
         return 1;
     }
 
+    for (unsigned i = 1; i < G_N_ELEMENTS(activation_cids); i++) {
+        if (!activation_cids[i]) continue;
+        const char query[] = "AT+CGDCONT?\r\n";
+        alarm(3);
+        ssize_t sent = write(fd, query, sizeof(query) - 1);
+        alarm(0);
+        if (sent == sizeof(query) - 1)
+            read_at_response(fd, out, sizeof(out), 1800);
+        if (sent != sizeof(query) - 1 || !check_activation_contexts(out, activation_cids)) {
+            close(fd);
+            puts("{\"ok\":false,\"error\":\"已拦截 Ethernet 或类型未确认的 CID；Ethernet 请使用 WDS 拨号\"}");
+            return 1;
+        }
+        break;
+    }
+
     if (g_ascii_strcasecmp(cmd, "AT") != 0) {
         alarm(3);
         ssize_t sent = write(fd, req, (size_t)rlen);
@@ -1528,6 +1619,17 @@ static int run_at_command(const char *cmd) {
     return 0;
 }
 
+/* Best-effort hint before radio registration. Never create, truncate or
+ * acquire the collector's lock, and never block a modem operation on it. */
+static void hint_signaling_prewarm(void) {
+    int fd = open("/tmp/u60-signaling.lock", O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_nlink == 1)
+        (void)futimens(fd, NULL);
+    close(fd);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         printf("{\"ok\":false,\"error\":\"missing subcommand\"}\n");
@@ -1536,6 +1638,7 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "uim-read-ef") == 0)
         return argc == 4 ? read_uim_ef(argv[2], argv[3]) : 1;
     if (strcmp(argv[1], "at") == 0 && argc >= 3) {
+        if (!g_ascii_strcasecmp(argv[2], "AT+CFUN=1")) hint_signaling_prewarm();
         return run_at_command(argv[2]);
     }
     if (strcmp(argv[1], "plmn-name") == 0 || strcmp(argv[1], "op-name") == 0) {
@@ -1546,6 +1649,10 @@ int main(int argc, char **argv) {
     if (strncmp(argv[1], "sms-", 4) == 0) {
         return run_wms_command(argc, argv);
     }
+    if (!strcmp(argv[1], "reset-all") || (argc >= 3 &&
+        (!strcmp(argv[1], "set-mode") || !strcmp(argv[1], "set-mode-mask") ||
+         !strcmp(argv[1], "set-plmn") || !strcmp(argv[1], "set-bands"))))
+        hint_signaling_prewarm();
     NasCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.argc = argc;
