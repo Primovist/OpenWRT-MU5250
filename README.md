@@ -37,8 +37,8 @@
 3. **WCN7851 Wi-Fi 7 三频管理与无线中继（WISP）**
    - 内存态无损解除原厂 `6 GHz (320 MHz EHT)` 频段限制，支持 `2.4G / 5G / 6G` 双 MAC 并发组合、功率/国家码调节、NFC 一碰连、二维码扫码连接及无客户端自动休眠省电（`rootfs-overlay/usr/sbin/u60-wifi-mgr`）。
    - 支持不断网扫描连接上级 Wi-Fi 热点并发射本地热点（WISP 省流量模式）。
-4. **5G VoNR / VoLTE 高清语音、自动语音信箱与 SIP 分机**
-   - 对接高通 AudioReach `agm_server` / `csd_server` 硬件音频链路，内置 HTTPS/WebSocket 浏览器网页电话、标准局域网 SIP 分机服务、未接来电提醒与自动语音留言录制（`src/u60-voiced.c`），同时支持中英文长短信收发与 Bark 推送。
+4. **5G VoNR / VoLTE 16 kHz 高清宽频语音、自动语音信箱与 G.722 SIP 分机**
+   - 对接高通 AudioReach `agm_server` / `csd_server` 硬件音频链路，全链路升级 `16 kHz` 宽频 PCM 语音总线，内置 HTTPS/WebSocket 浏览器 `16 kHz` 网页电话、标准局域网 SIP 分机服务（支持 `ITU-T G.722` 16 kHz 高清宽频与 `G.711` 自适应回退）、未接来电提醒与 `16 kHz` 自动语音留言录制（`src/u60-voiced.c`），同时支持中英文长短信收发与 Bark 推送。
 5. **纯原生 C + FreeType 2.13 触控小屏 UI（仅占 ~`1.6 MiB` 内存）**
    - 彻底抛弃高内存占用的网页渲染方案，使用纯 C 2D 矢量抗锯齿渲染引擎直驱 DRM 双缓冲帧存（`native-screen/`），支持锁屏封面、PIN 锁、双击唤醒（DT2W）、浅睡/深睡零雪花屏唤醒及网页端可视化主题制作工坊。
 6. **电源、旁路直供与反向快充管理**

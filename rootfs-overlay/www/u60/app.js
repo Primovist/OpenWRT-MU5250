@@ -77,7 +77,7 @@
   let screenOptimistic = null;
   let screenOptimisticUntil = 0;
 
-  // ---------- BROWSER WEBAUDIO <-> WSS 8kHz VOICE ENGINE ----------
+  // ---------- BROWSER WEBAUDIO <-> WSS 16kHz HD VOICE ENGINE ----------
   const voiceAudio = {
     ws: null,
     pingTimer: null,
@@ -101,7 +101,7 @@
     active: false,
     sawInCall: false,
     nextPlayTime: 0,
-    ulBuf: new Int16Array(160),
+    ulBuf: new Int16Array(320),
     ulPos: 0,
     posFrac: 0
   };
@@ -110,14 +110,14 @@
     'class U60VoiceCapture extends AudioWorkletProcessor {',
     '  constructor() {',
     '    super();',
-    '    this.buf = new Int16Array(160);',
+    '    this.buf = new Int16Array(320);',
     '    this.pos = 0;',
     '    this.frac = 0;',
     '  }',
     '  process(inputs) {',
     '    const ch = inputs && inputs[0] && inputs[0][0];',
     '    if (!ch || !ch.length) return true;',
-    '    const ratio = (sampleRate || 48000) / 8000.0;',
+    '    const ratio = (sampleRate || 48000) / 16000.0;',
     '    let p = this.frac;',
     '    while (p < ch.length) {',
     '      const i0 = p | 0;',
@@ -129,7 +129,7 @@
     '      let s = sum / (i1 - i0);',
     '      if (s > 1) s = 1; else if (s < -1) s = -1;',
     '      this.buf[this.pos++] = s < 0 ? (s * 32768) : (s * 32767);',
-    '      if (this.pos >= 160) {',
+    '      if (this.pos >= 320) {',
     '        const out = new Int16Array(this.buf);',
     '        this.port.postMessage(out.buffer, [out.buffer]);',
     '        this.pos = 0;',
@@ -271,9 +271,9 @@
     updateCallFloat();
   }
 
-  function pushFloatTo8k(input, inRate) {
+  function pushFloatTo16k(input, inRate) {
     if (!voiceAudio.ws || voiceAudio.ws.readyState !== 1) return;
-    const ratio = (inRate || 48000) / 8000.0;
+    const ratio = (inRate || 48000) / 16000.0;
     let pos = voiceAudio.posFrac;
     while (pos < input.length) {
       const i0 = Math.floor(pos);
@@ -282,7 +282,7 @@
       for (let k = i0; k < i1; k++) sum += input[k];
       const s = Math.max(-1, Math.min(1, sum / (i1 - i0)));
       voiceAudio.ulBuf[voiceAudio.ulPos++] = s < 0 ? (s * 32768) : (s * 32767);
-      if (voiceAudio.ulPos >= 160) {
+      if (voiceAudio.ulPos >= 320) {
         voiceAudio.ulFrames = (voiceAudio.ulFrames || 0) + 1;
         if (!voiceAudio.micReady && voiceAudio.active) voiceAudio.micReady = true;
         const pkt = new Int16Array(voiceAudio.ulBuf);
@@ -330,7 +330,7 @@
     let ctx = null;
     try {
       ctx = new AC();
-      const tb = ctx.createBuffer(1, 1, 8000);
+      const tb = ctx.createBuffer(1, 1, 16000);
       const ts = ctx.createBufferSource();
       ts.buffer = tb;
       ts.connect(ctx.destination);
@@ -369,16 +369,16 @@
         }
         let baseUs = Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) * 1000);
         if (baseUs <= voiceAudio.dlPtsUs) baseUs = voiceAudio.dlPtsUs + 10000;
-        const step = 80;
+        const step = 160;
         for (let off = 0; off < pcm16.length; off += step) {
           const len = Math.min(step, pcm16.length - off);
           const f32 = new Float32Array(len);
           for (let i = 0; i < len; i++) f32[i] = pcm16[off + i] / 32768.0;
-          const tsUs = baseUs + Math.round((off * 1000000) / 8000);
+          const tsUs = baseUs + Math.round((off * 1000000) / 16000);
           voiceAudio.dlPtsUs = tsUs;
           const ad = new AD({
             format: 'f32-planar',
-            sampleRate: 8000,
+            sampleRate: 16000,
             numberOfFrames: len,
             numberOfChannels: 1,
             timestamp: tsUs,
@@ -399,7 +399,7 @@
     }
     try {
       if (voiceAudio.ctx.state === 'suspended') voiceAudio.ctx.resume().catch(() => {});
-      const abuf = voiceAudio.ctx.createBuffer(1, pcm16.length, 8000);
+      const abuf = voiceAudio.ctx.createBuffer(1, pcm16.length, 16000);
       const ch = abuf.getChannelData(0);
       for (let i = 0; i < pcm16.length; i++) ch[i] = pcm16[i] / 32768.0;
       const now = voiceAudio.ctx.currentTime;
@@ -497,7 +497,7 @@
                 voiceAudio.micReady = true;
                 resolve(true);
               }
-              pushFloatTo8k(e.inputBuffer.getChannelData(0), inRate);
+              pushFloatTo16k(e.inputBuffer.getChannelData(0), inRate);
             };
             try { src.connect(proc); } catch (ce1) {}
             try {
@@ -627,14 +627,14 @@
                 if (n > 0) {
                   const f = new Float32Array(n);
                   for (let k = 0; k < n; k++) f[k] = dv.getInt16(k * channels * 2, true) / 32768.0;
-                  pushFloatTo8k(f, inRate);
+                  pushFloatTo16k(f, inRate);
                 }
               } else {
                 const n = Math.floor(aBytes / (4 * channels));
                 if (n > 0) {
                   const f = new Float32Array(n);
                   for (let k = 0; k < n; k++) f[k] = dv.getFloat32(k * channels * 4, true);
-                  pushFloatTo8k(f, inRate);
+                  pushFloatTo16k(f, inRate);
                 }
               }
               if (!settled) {
@@ -743,7 +743,7 @@
 
         if (mySession !== voiceAudioSessionId) return false;
 
-        // 2. Clean up any pre-existing mic/uplink state before opening Microphone + 8 kHz Uplink
+        // 2. Clean up any pre-existing mic/uplink state before opening Microphone + 16 kHz Uplink
         cleanupVoiceUplink();
         voiceAudio.ulFrames = 0;
         const stream = await acquireAppMicStream();
