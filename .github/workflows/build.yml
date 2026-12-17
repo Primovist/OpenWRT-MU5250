@@ -67,6 +67,44 @@ jobs:
             openwrt-dl-v3-${{ runner.arch }}-
       - name: Download preflight (FreeType)
         run: bash scripts/build-from-source.sh --download-only
+      - name: Stage ddns-go for firmware
+        env:
+          DDNS_GO_VERSION: '6.18.2'
+          DDNS_GO_SHA256: '98ab717c0519096f98dbca59f423092e038e4ced5d284d086438437c3b3a3173'
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          archive="$tmp/ddns-go.tar.gz"
+          curl -fL --retry 3 --connect-timeout 15 --max-time 180 -o "$archive" \
+            "https://github.com/jeessy2/ddns-go/releases/download/v${DDNS_GO_VERSION}/ddns-go_${DDNS_GO_VERSION}_linux_arm64.tar.gz"
+          printf '%s  %s\n' "$DDNS_GO_SHA256" "$archive" | sha256sum -c -
+          tar -tzf "$archive" > "$tmp/members"
+          member=$(grep -Ex '(\./)?ddns-go' "$tmp/members")
+          tar -xOzf "$archive" -- "$member" > "$tmp/ddns-go"
+          readelf -h "$tmp/ddns-go" | grep 'Machine:.*AArch64'
+          readelf -l "$tmp/ddns-go" > "$tmp/segments"
+          if grep -q INTERP "$tmp/segments"; then
+            echo 'ddns-go must not require a dynamic interpreter' >&2
+            exit 1
+          fi
+          install -Dm755 "$tmp/ddns-go" rootfs-overlay/usr/bin/ddns-go
+          mkdir -p rootfs-overlay/etc/init.d
+          test ! -e rootfs-overlay/etc/init.d/ddns-go
+          cat > rootfs-overlay/etc/init.d/ddns-go <<'EOF'
+          #!/bin/sh /etc/rc.common
+          START=95
+          USE_PROCD=1
+          start_service() {
+            umask 077
+            procd_open_instance
+            procd_set_param command /usr/bin/ddns-go -l 127.0.0.1:9876 -c /data/openwrt-custom/state/ddns-go.yaml
+            procd_set_param respawn
+            procd_close_instance
+          }
+          EOF
+          chmod 755 rootfs-overlay/etc/init.d/ddns-go
+          sh -n rootfs-overlay/etc/init.d/ddns-go
       - name: Build
         run: |
           set -o pipefail
@@ -88,6 +126,9 @@ jobs:
           test -s u60-install.sh
           test -s u60pro-openwrt-25.12.6-universal.tar.gz
           sha256sum -c u60pro-openwrt-25.12.6-universal.tar.gz.sha256
+          archive=u60pro-openwrt-25.12.6-universal.tar.gz
+          tar -xOzf "$archive" ./rootfs/usr/bin/ddns-go | cmp - ../rootfs-overlay/usr/bin/ddns-go
+          tar -xOzf "$archive" ./rootfs/etc/init.d/ddns-go | cmp - ../rootfs-overlay/etc/init.d/ddns-go
       - uses: actions/upload-artifact@v7
         with:
           name: MU5250-OpenWrt
