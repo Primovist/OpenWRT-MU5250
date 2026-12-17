@@ -99,7 +99,7 @@ jobs:
           start_service() {
             umask 077
             procd_open_instance
-            procd_set_param command /usr/bin/ddns-go -l 127.0.0.1:9876 -c /data/openwrt-custom/state/ddns-go.yaml
+            procd_set_param command /usr/bin/ddns-go -l :9876 -c /data/openwrt-custom/state/ddns-go.yaml
             procd_set_param respawn
             procd_close_instance
           }
