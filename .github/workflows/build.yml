@@ -94,6 +94,7 @@ jobs:
           cat > rootfs-overlay/etc/init.d/ddns-go <<'EOF'
           #!/bin/sh /etc/rc.common
           START=95
+          STOP=15
           USE_PROCD=1
           start_service() {
             umask 077
@@ -105,6 +106,9 @@ jobs:
           EOF
           chmod 755 rootfs-overlay/etc/init.d/ddns-go
           sh -n rootfs-overlay/etc/init.d/ddns-go
+          mkdir -p rootfs-overlay/etc/rc.d
+          ln -s ../init.d/ddns-go rootfs-overlay/etc/rc.d/S95ddns-go
+          ln -s ../init.d/ddns-go rootfs-overlay/etc/rc.d/K15ddns-go
       - name: Build
         run: |
           set -o pipefail
@@ -129,6 +133,15 @@ jobs:
           archive=u60pro-openwrt-25.12.6-universal.tar.gz
           tar -xOzf "$archive" ./rootfs/usr/bin/ddns-go | cmp - ../rootfs-overlay/usr/bin/ddns-go
           tar -xOzf "$archive" ./rootfs/etc/init.d/ddns-go | cmp - ../rootfs-overlay/etc/init.d/ddns-go
+          python3 - "$archive" <<'PY'
+          import sys
+          import tarfile
+          with tarfile.open(sys.argv[1], "r:gz") as firmware:
+              for name in ("S95ddns-go", "K15ddns-go"):
+                  link = firmware.getmember(f"./rootfs/etc/rc.d/{name}")
+                  if not link.issym() or link.linkname != "../init.d/ddns-go":
+                      raise SystemExit(f"Invalid ddns-go startup link: {name}")
+          PY
       - uses: actions/upload-artifact@v7
         with:
           name: MU5250-OpenWrt
