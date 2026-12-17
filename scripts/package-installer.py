@@ -56,7 +56,7 @@ config radio 'radio_2g'
 \toption encryption 'sae-mixed'
 \toption channel '11'
 \toption htmode 'EHT40'
-\toption txpower '23'
+\toption txpower '30'
 \toption hidden '0'
 
 config radio 'radio_5g'
@@ -66,7 +66,7 @@ config radio 'radio_5g'
 \toption encryption 'sae-mixed'
 \toption channel '36'
 \toption htmode 'EHT80'
-\toption txpower '22'
+\toption txpower '30'
 \toption hidden '0'
 
 config radio 'radio_6g'
@@ -76,7 +76,7 @@ config radio 'radio_6g'
 \toption encryption 'sae'
 \toption channel '37'
 \toption htmode 'EHT320'
-\toption txpower '20'
+\toption txpower '30'
 \toption pwr_type '0'
 \toption hidden '0'
 
@@ -365,6 +365,20 @@ def main():
                 if mc.islnk():
                     lnk = mc.linkname.removeprefix("./")
                     mc.linkname = f"./rootfs/{lnk}"
+                if not mc.issym():
+                    perm = mc.mode & 0o777
+                    if mc.isdir():
+                        mc.mode &= ~0o2000
+                        if perm == 0o770 or rel in {
+                            "bin", "sbin", "lib", "usr", "usr/bin", "usr/sbin",
+                            "usr/lib", "usr/libexec", "usr/share", "etc", "www", "rom",
+                        }:
+                            mc.mode = (mc.mode & ~0o777) | 0o755
+                    elif mc.isfile():
+                        if perm == 0o770:
+                            mc.mode = (mc.mode & ~0o777) | 0o755
+                        elif perm == 0o660:
+                            mc.mode = (mc.mode & ~0o777) | 0o644
                 if mc.isdir():
                     seen_rootfs_dirs.add(rel)
                 if mc.isfile():
